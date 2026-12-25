@@ -19,7 +19,9 @@ Windows 准备关机、重启或注销时，助手会暂停状态轮询并丢弃
 
 ## 在城市里选节点
 
-点击地球上的城市名或圆点进入节点列表。青绿色圆点表示当前出口，选中行有独立的侧边标记。测速时，列表上方显示正在测的主机与已完成数量，进度包含未取得有效结果的尝试。把指针移到历史曲线上可查看当次平均下载和 P10。窗口隐藏后动画停止，关闭 Windows 动画效果时仍可看到数值与进度。
+打开面板后，可旋转地球、点选浮签或搜索城市。列表以蓝色高亮选中行，绿点标出当前节点。快测和深测曲线分开显示。窄窗口会把详情移到列表下方，点击节点可跳转。最小化后释放浏览控件，加载失败时回退到原生界面。关闭 Windows 动画效果后仍可查看读数和进度。
+
+地球使用 WebGL 和内置陆地数据，缺少 WebGL 时使用 Canvas。数字滚动改编自 [Motion Primitives](https://github.com/ibelick/motion-primitives/tree/120f64f6ca60348e251f929e9c81f11ccbe45eda)，按钮与测速反馈使用 [Metal](https://libraries.dev/metal) 和 [Beam](https://libraries.dev/beam)。构建时第三方许可会汇总到 Web.NOTICE.txt。
 
 ![模拟城市快测进度与历史曲线](docs/progress.png)
 
@@ -53,7 +55,11 @@ Ping 权重为 0 时不发送 ICMP。启用后，通过当前隧道向 1.1.1.1 �
 
 在 Windows 上准备带 Windows Desktop 目标包的 .NET SDK。工程目标是 `net6.0-windows`，支持使用较新主版本的运行时。本次离线构建环境为 SDK 6.0.428 和 Windows Desktop Runtime 10.0.16。在项目根目录打开 PowerShell 并执行以下命令。
 
+构建前准备 Node.js 22、npm 和可访问 NuGet 的 .NET SDK。新面板需要 WebView2 Runtime，使用时无需 Node.js。修改 Web 目录后重新构建前端，再执行发布。
+
 ```powershell
+npm --prefix .\Web ci --ignore-scripts
+npm --prefix .\Web run build
 dotnet publish .\App\MullvadSpeed.csproj -c Release -o .\publish
 .\Install.ps1
 ```
@@ -74,6 +80,10 @@ dotnet publish .\App\MullvadSpeed.csproj -c Release -o .\publish
 dotnet run --project .\Tests\MullvadSpeed.Tests.csproj -c Release
 .\Tests\SetupChecks.ps1
 .\sprint-smoke\Render.ps1
+dotnet .\sprint-smoke\bin\Release\net6.0-windows\CitySmoke.dll --glass
+# Optional Edge layout checks with synthetic data
+npm --prefix .\Web install --no-save --package-lock=false --ignore-scripts playwright@1.59.1
+node .\sprint-smoke\Web.cjs
 ```
 
 这是开发版。真实 Ping 路径、节点切换、故障恢复及干净系统安装仍待单独验收。

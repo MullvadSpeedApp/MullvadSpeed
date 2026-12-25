@@ -1,0 +1,93 @@
+.ms-earth {
+    position: relative;
+    width:100%;
+    height:100%;
+    isolation:isolate;
+    overflow:clip;
+    user-select:none;
+    -webkit-user-select:none;
+    color:#10264f;
+}
+.ms-earth [hidden]{display:none!important}
+.ms-earth-glass, .ms-earth-shadow, .ms-earth-marks {
+    position:absolute;
+    pointer-events:none;
+    max-width:none;
+    max-height:none;
+}
+.ms-earth-glass { border-radius:50%; box-shadow:0 19px 44px -25px #2652df76,0 3px 12px -6px #4788d952; }
+.ms-earth-shadow {
+    bottom:.25%;
+    left:18%;
+    right:18%;
+    height:10%;
+    border-radius:50%;
+    background:radial-gradient(closest-side,#5655c64d,#8993dd36 50%,#8a96ff00);
+    filter:blur(8px);
+}
+.ms-earth-marks {
+    inset:0;
+    width:100%;
+    height:100%;
+    touch-action:none;
+    pointer-events:auto;
+    cursor:grab;
+    outline-offset:-4px;
+    border-radius:26px;
+}
+.ms-earth-marks:active {cursor:grabbing}
+.ms-earth .ms-earth-tag,.ms-earth .ms-earth-tools {
+    position:absolute;
+    border:1px solid #ffffffed;
+    backdrop-filter:blur(16px) saturate(170%);
+    background:linear-gradient(160deg,#fffffff2,#eff7ffbb 72%,#ffffffb8);
+    color:#162e58;
+    box-shadow:inset 0 1px 2px #ffffffba,inset 1px -1px 4px #ffffff80,0 9px 28px -7px #0b388144,0 2px 4px #29479814;
+}
+.ms-earth .ms-earth-tag {
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    flex-direction:column;
+    padding:4px 11px;
+    cursor:pointer;
+    left:0;
+    top:0;
+    border-radius:17px;
+    font:inherit;
+    line-height:1.4;
+    transition:background-color .2s;
+}
+.ms-earth .ms-earth-tag:hover {background-color:#fff;}
+.ms-earth-tag span {display:flex;gap:9px;align-items:baseline;white-space:nowrap;max-width:100%;}
+.ms-earth-tag b {overflow:hidden;text-overflow:ellipsis;letter-spacing:.03em;font-size:14px;font-weight:650;}
+.ms-earth-tag em {font:600 11px/1 'Segoe UI',sans-serif;color:#2762c9;letter-spacing:.11em}
+.ms-earth-tag small {font-size:11px;color:#40567b;white-space:nowrap}
+.ms-earth .ms-earth-tools {
+    bottom:5%;
+    right:4%;
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    padding:4px;
+    border-radius:22px;
+}
+.ms-earth-tools button {
+    border:0;
+    width:32px;
+    height:32px;
+    padding:0;
+    display:grid;
+    place-items:center;
+    background:none;
+    border-radius:50%;
+    box-shadow:none;
+    color:inherit;
+    cursor:pointer;
+}
+.ms-earth-tools button:hover {background:#d5e9fd;color:#125dce}
+.ms-earth-tools button:active {background:#b1d5ff}
+.ms-earth :focus-visible {outline:2px solid #1365e5}
+@media (max-width:620px) {
+    .ms-earth .ms-earth-tools {right:2%;bottom:1%;}
+}

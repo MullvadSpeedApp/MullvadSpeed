@@ -12,4 +12,28 @@
     <Reference Include="MullvadSpeed"><HintPath>$(AppDllDir)\MullvadSpeed.dll</HintPath></Reference>
     <Reference Include="MullvadSpeed.Core"><HintPath>$(AppDllDir)\MullvadSpeed.Core.dll</HintPath></Reference>
   </ItemGroup>
+  <!-- Render.ps1 builds offline against the published helper. Reuse its
+       managed and native WebView2 files when possible. -->
+  <Choose>
+    <When Condition="Exists('$(AppDllDir)\Microsoft.Web.WebView2.WinForms.dll') And Exists('$(AppDllDir)\Microsoft.Web.WebView2.Core.dll')">
+      <!-- Plain assembly references omit native runtime targets from .deps.json.
+           Put this test process's loader beside CitySmoke.dll for native lookup. -->
+      <PropertyGroup>
+        <LoaderRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</LoaderRid>
+        <LoaderRid Condition="'$(LoaderRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</LoaderRid>
+        <LoaderPath>$(AppDllDir)\runtimes\$(LoaderRid)\native\WebView2Loader.dll</LoaderPath>
+        <LoaderPath Condition="!Exists('$(LoaderPath)')">$(AppDllDir)\WebView2Loader.dll</LoaderPath>
+      </PropertyGroup>
+      <ItemGroup>
+        <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(AppDllDir)\Microsoft.Web.WebView2.Core.dll" />
+        <Reference Include="Microsoft.Web.WebView2.WinForms" HintPath="$(AppDllDir)\Microsoft.Web.WebView2.WinForms.dll" />
+        <None Include="$(LoaderPath)" Link="WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" />
+      </ItemGroup>
+    </When>
+    <Otherwise>
+      <ItemGroup>
+        <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3856.49" />
+      </ItemGroup>
+    </Otherwise>
+  </Choose>
 </Project>

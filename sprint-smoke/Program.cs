@@ -93,14 +93,14 @@ internal static class Program
         var root=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..",".."));
         if (Path.GetFileName(root)!="sprint-smoke") throw new InvalidOperationException("Folder mismatch");
         var version=typeof(TrayApp).Assembly.GetName().Version;
-        Require(version?.ToString()=="1.4.2.0","unexpected helper version");
+        Require(version?.ToString()=="1.4.3.0","unexpected helper version");
         Console.WriteLine($"Offline UI {version}. Fake VPN and synthetic speeds only. No physical network access.");
         // Use the same persistent message loop as the tray. DoEvents alone can uninstall
         // the UI synchronization context between the fake transfer and its continuation.
         Control.CheckForIllegalCrossThreadCalls = true;
         using var dispatcher = new Control();
         _ = dispatcher.Handle;
-        dispatcher.BeginInvoke((Action)(() =>
+        dispatcher.BeginInvoke((Action)(async () =>
         {
             try
             {
@@ -108,11 +108,98 @@ internal static class Program
                 CheckSessionMessages();
                 foreach(var size in new[]{new Size(1100,760),new Size(880,640)}) CheckSize(root,size);
                 Console.WriteLine("PASS both sizes: synthetic speed transitions, busy scan, hidden stop and no VPN action");
+                if (args.Length == 1 && args[0] == "--glass") await CheckGlassAsync(root);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                Environment.ExitCode = 1;
             }
             finally { Application.ExitThread(); }
         }));
         Application.Run();
     }
+    // Run only via CitySmoke --glass. Keep the normal WinForms checks and UI
+    // message pump, but never activate the helper's real window or VPN adapters.
+    private static async Task CheckGlassAsync(string root)
+    {
+        var cities = ReadFixtureCities(root);
+        var city = cities.Single(c => c.Relays.Any(r => r.Hostname == Host));
+        var path = PrepareSimulatedHistory(root, city);
+        var permit = new MutationPermit();
+        var vpn = new FakeVpn(cities, permit);
+        using var engine = new Engine(vpn, permit,
+            () => new NetworkSample("offline-only", true, .05, .01, .06, false, 0),
+            vpn.MeasureAsync, path, TimeSpan.Zero, TimeSpan.Zero);
+        await engine.RefreshAsync(allowAutomatic: false);
+        var stateFile = Path.Combine(path, "state.json");
+        var before = File.ReadAllBytes(stateFile);
+        Require(engine.View.Node == Host && !engine.View.Settings.Approval, "glass fixture state");
+
+        using var container = new InvisibleHost();
+        using var ui = new TrayApp(engine, startHidden: true);
+        Field<NotifyIcon>(ui, "tray").Visible = false;
+        Field<System.Windows.Forms.Timer>(ui, "timer").Stop();
+        var form = Field<Form>(ui, "window");
+        form.TopLevel = false;
+        form.FormBorderStyle = FormBorderStyle.None;
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = Point.Empty;
+        form.ClientSize = new Size(1100, 760);
+        container.Controls.Add(form);
+        container.Show();
+        form.Show();
+
+        static async Task UntilAsync(Func<Task<bool>> check, string stage, int timeout = 10000)
+        {
+            var deadline = Environment.TickCount64 + timeout;
+            do
+            {
+                if (await check().WaitAsync(TimeSpan.FromSeconds(5))) return;
+                await Task.Delay(60);
+            } while (Environment.TickCount64 < deadline);
+            throw new TimeoutException("WebView2 smoke: " + stage);
+        }
+
+        typeof(TrayApp).GetMethod("OpenGlass", Flags)!.Invoke(ui, null);
+        await UntilAsync(() => Task.FromResult(Field<bool>(ui, "_webReady")), "host ready", 30000);
+        var surface = Field<Control>(ui, "_web");
+        var web = surface.Controls.OfType<Microsoft.Web.WebView2.WinForms.WebView2>().Single();
+        Require(surface.Visible && web.Visible && web.CoreWebView2 != null, "glass not visible");
+
+        async Task<bool> DomAsync(string expression) =>
+            await web.ExecuteScriptAsync(expression) == "true";
+        // Wait through page transitions. Reject a hidden, empty or overflowing layout.
+        Task PageAsync(string page, string element, string other) => UntilAsync(() => DomAsync(
+            "(() => { const page=document.querySelector('[" + page + "]');" +
+            "const el=document.querySelector(" + JsonSerializer.Serialize(element) + ");" +
+            "return !!(page?.offsetWidth && page.offsetHeight && el?.offsetWidth && el.offsetHeight" +
+            " && !document.querySelector('[" + other + "]')" +
+            " && document.documentElement.scrollWidth <= innerWidth + 1); })()"), page);
+        async Task ClickAsync(string selector)
+        {
+            var script = "(() => { const el=document.querySelector(" + JsonSerializer.Serialize(selector) +
+                "); if(!el || el.disabled) return false; el.click(); return true; })()";
+            Require(await DomAsync(script).WaitAsync(TimeSpan.FromSeconds(5)), "missing " + selector);
+        }
+
+        var active = $"[data-city='{city.CountryCode}-{city.CityCode}']";
+        await PageAsync("data-home", active, "data-detail");
+        await ClickAsync(active);
+        await PageAsync("data-detail", $"[data-host='{Measured}']", "data-home");
+        await ClickAsync("[data-back]");
+        await PageAsync("data-home", active, "data-detail");
+
+        form.WindowState = FormWindowState.Minimized;
+        await UntilAsync(() => Task.FromResult(!form.Visible && surface.IsDisposed && web.IsDisposed &&
+            Field<Control?>(ui, "_web") == null && !Field<bool>(ui, "_webReady")), "minimize release");
+        Require(!engine.View.Busy && !engine.View.Settings.Approval && engine.View.Node == Host &&
+            vpn.Active == Host && !permit.Allowed && vpn.SwitchCount == 0 && vpn.Probes.Count == 0 &&
+            vpn.BlockedCalls == 0 && vpn.Trace.Count == 0 && File.ReadAllBytes(stateFile).SequenceEqual(before),
+            "glass navigation must leave the VPN and fixture state untouched");
+        Console.WriteLine("PASS WebView2: home -> fixture city -> home, minimize release, no mutation");
+    }
+
     private static void CheckSessionMessages()
     {
         // Exercise only our own invisible window. Never send a system broadcast.

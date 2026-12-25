@@ -49,3 +49,19 @@
 **/.env*
 **/installed-status.json
 **/publish/
+
+# Only the dashboard sources belong in git.
+!/Web/
+/Web/*
+!/Web/*.jsx
+!/Web/*.css
+!/Web/build.mjs
+!/Web/logo.svg
+!/Web/package.json
+!/Web/package-lock.json
+!/Web/vendor/
+/Web/vendor/*
+!/Web/vendor/Apache-2.0.txt
+!/Web/vendor/sliding-number.tsx
+!/Web/vendor/motion-primitives.LICENSE
+!/sprint-smoke/Web.cjs

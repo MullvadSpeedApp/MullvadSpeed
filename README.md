@@ -17,7 +17,9 @@ The switching adapter targets the Mullvad **2026.5** CLI and daemon. It checks c
 
 During shutdown, restart or sign-out, the assistant pauses polling and discards interrupted status checks. If Windows cancels the request, the first fresh check only restores monitoring. CLI errors during normal use still raise alerts.
 
-Select a city label or marker on the globe to browse relays. The mint dot marks the current exit and a side bar marks your selection. During a city test the progress strip shows the active relay and counts completed attempts, including unsuccessful ones. Hover over the history chart to read the mean and P10 for a sample. Hiding the window stops animation. With Windows animations disabled, readings and progress still update.
+Drag the globe or search for a city. A green dot identifies the current relay and the selected row is highlighted in blue. Quick and deep measurements have separate charts. On narrow windows the selected relay’s history appears below the list. The dashboard releases the web view when hidden. Reduced motion keeps readings and progress visible. The native dashboard remains available as a fallback.
+
+The globe uses a bundled land mask with WebGL and a Canvas fallback. The rolling digits adapt [Motion Primitives](https://github.com/ibelick/motion-primitives/tree/120f64f6ca60348e251f929e9c81f11ccbe45eda). The controls use [Metal](https://libraries.dev/metal) and [Beam](https://libraries.dev/beam). The build collects third-party notices in Web.NOTICE.txt.
 
 ![City test in progress using simulated relays and speeds](docs/progress.png)
 
@@ -36,7 +38,7 @@ Select a preset or enter custom weights in **设置**, then click **保存设置
 - **City test** measures only eligible relays in that city under the rolling budget and attempts to restore the previous location. With Ping disabled, the list sorts by average download speed. With Ping enabled, it sorts by the selected score. Quick tests have no upload phase. When only upload and Ping are weighted, quick tests shortlist by Ping. Final automatic selection then requires upload results from both relays. The user chooses the final relay.
 - **One-click selection** tests a baseline, shortlists candidates, then compares longer transfers on matching sources. By default, the winner must improve the score by at least 20%. Otherwise the assistant attempts to restore the original selector. A city or country selector may return a different relay in that location.
 
-![Synthetic history, pinned relay and Ping column](docs/pin.png)
+![Synthetic history, pinned relay and Ping readings](docs/pin.png)
 
 ### How Ping participates
 
@@ -48,7 +50,11 @@ Lowest Ping uses inverse median latency. Mixed scoring combines bounded throughp
 
 Use the .NET SDK with Windows Desktop targeting packs. The source targets `net6.0-windows` and permits major runtime roll-forward. The offline build was checked with SDK 6.0.428 and Windows Desktop Runtime 10.0.16. Install the official Mullvad VPN client separately. Run these commands from the repository root in PowerShell.
 
+Build with Node.js 22, npm and a .NET SDK with NuGet access. The dashboard uses the installed WebView2 Runtime. Node.js is only needed during development. Rebuild the web bundle after editing the Web directory.
+
 ```powershell
+npm --prefix .\Web ci --ignore-scripts
+npm --prefix .\Web run build
 dotnet publish .\App\MullvadSpeed.csproj -c Release -o .\publish
 .\Install.ps1
 ```
@@ -71,6 +77,10 @@ After publishing the local build, run the following on Windows. The UI checks us
 dotnet run --project .\Tests\MullvadSpeed.Tests.csproj -c Release
 .\Tests\SetupChecks.ps1
 .\sprint-smoke\Render.ps1
+dotnet .\sprint-smoke\bin\Release\net6.0-windows\CitySmoke.dll --glass
+# Optional Edge layout checks with synthetic data
+npm --prefix .\Web install --no-save --package-lock=false --ignore-scripts playwright@1.59.1
+node .\sprint-smoke\Web.cjs
 ```
 
 This is a development build. Offline checks cover simulated switching, cancellation, rollback, scoring, pinning and UI behavior. Live ICMP routing, real relay changes, recovery under real failure and installation on a clean PC still require separate validation. See [privacy, safeguards and data flow](PRIVACY.md) before testing.

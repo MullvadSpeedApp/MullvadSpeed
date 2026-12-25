@@ -82,11 +82,12 @@ public sealed partial class TrayApp : ApplicationContext
             Text = "Mullvad 节点优选助手",
             Icon = icon,
             StartPosition = FormStartPosition.CenterScreen,
-            Size = new Size(1120, 788),
-            MinimumSize = new Size(840, 610),
+            Size = new Size(1120, 760),
+            MinimumSize = new Size(510, 430),
             Font = new Font("Microsoft YaHei UI", 10F),
             ForeColor = Ink,
-            BackColor = Paper,
+            BackColor = Color.FromArgb(240, 246, 255),
+            AutoScaleDimensions = new SizeF(96, 96),
             AutoScaleMode = AutoScaleMode.Dpi
         };
         // ApplicationContext.MainForm is shown automatically when the message loop starts.
@@ -108,11 +109,19 @@ public sealed partial class TrayApp : ApplicationContext
         };
         window.HandleCreated += (_, _) =>
         {
-            int dark = 1;
+            int dark = _webUnavailable ? 1 : 0;
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
                 _ = DwmSetWindowAttribute(window.Handle, 20, ref dark, sizeof(int));
         };
-        window.Controls.Add(BuildWindow());
+        _native = BuildWindow();
+        window.Controls.Add(_native);
+        window.Load += (_, _) =>
+        {
+            if (window.TopLevel && !_webUnavailable) _native.Visible = false;
+            FitWindow(true);
+        };
+        window.DpiChanged += (_, _) => window.BeginInvoke((Action)(() => FitWindow(false)));
+        window.VisibleChanged += (_, _) => { if (!window.Visible) CloseGlass(); };
 
         trayMenu.Items.Add("打开仪表盘", null, (_, _) => ShowWindow());
         trayMenu.Items.AddRange(new ToolStripItem[] { trayRun, trayVerifyRecovery, trayRestore, trayStop, trayMonitor, new ToolStripSeparator(), trayExit });
@@ -339,19 +348,23 @@ public sealed partial class TrayApp : ApplicationContext
         bool idle = !view.Busy && !runningRequest && !exiting;
         bool canMutate = view.Compatible && view.Settings.Mode != RunMode.Monitor && view.Settings.Approval;
         bool showRecovery = view.RecoveryPending || verifyingRecovery;
-        trayRun.Available = !showRecovery && !cityPanel.Visible && !view.Busy;
+        bool browsing = cityPanel.Visible || _webCity != null;
+        trayRun.Available = !showRecovery && !browsing && !view.Busy;
         trayStop.Available = view.Busy && !verifyingRecovery;
         trayMonitor.Available = view.Settings.Mode != RunMode.Monitor;
         trayVerifyRecovery.Available = showRecovery;
         trayRestore.Available = view.RecoveryPending && canMutate;
-        overview.Display(view, latestTask, verifyingRecovery, exiting);
-        cityPanel.RefreshView(view);
+        if (_web == null)
+        {
+            overview.Display(view, latestTask, verifyingRecovery, exiting);
+            cityPanel.RefreshView(view);
+        }
         bool pinned = view.Settings.PinnedHostname.Length != 0;
         pinnedHost.Text = pinned ? view.Settings.PinnedHostname : "未固定";
         clearPin.Enabled = pinned && idle && !showRecovery;
-        run.Enabled = trayRun.Enabled = !pinned && canMutate && idle && !cityPanel.Visible;
+        run.Enabled = trayRun.Enabled = !pinned && canMutate && idle && !browsing;
         verifyRecovery.Enabled = trayVerifyRecovery.Enabled = view.RecoveryPending && idle;
-        restore.Enabled = trayRestore.Enabled = canMutate && idle && !cityPanel.Visible;
+        restore.Enabled = trayRestore.Enabled = canMutate && idle && !browsing;
         cancel.Enabled = trayStop.Enabled = view.Busy && !verifyingRecovery && !exiting;
         save.Enabled = !view.Busy && !runningRequest && !exiting;
         trayMonitor.Enabled = view.Settings.Mode != RunMode.Monitor && !exiting;
@@ -360,7 +373,8 @@ public sealed partial class TrayApp : ApplicationContext
         if (tray.Text != tip)
             tray.Text = tip.Length > 63 ? tip[..63] : tip;
 
-        if (window.Visible)
+        if (window.Visible && _web != null) PublishGlass(view);
+        else if (window.Visible)
         {
             UpdateRanks(view.Rankings);
             UpdateLogs(view.Logs);
@@ -382,7 +396,7 @@ public sealed partial class TrayApp : ApplicationContext
 
     private async Task RunAsync(bool recovery)
     {
-        if (runningRequest || exiting)
+        if (runningRequest || exiting || _webCity != null || cityPanel.Visible)
             return;
         var view = engine.View;
         if (!view.Compatible || view.Busy || !view.Settings.Approval || view.Settings.Mode == RunMode.Monitor || view.RecoveryPending != recovery)
@@ -491,7 +505,7 @@ public sealed partial class TrayApp : ApplicationContext
             MessageBox.Show(window, "城市测速完成后由您选节点。是否切换并保存为手动优选，停止自动调度？\n\n下一步会单独确认本次测速。",
                 "保留手动选择", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return false;
-        if (previous.Mode != RunMode.Manual) CommitMode(RunMode.Manual);
+        if (previous.Mode != RunMode.Manual || !previous.Approval) CommitMode(RunMode.Manual);
         return engine.View.Settings is { Mode: RunMode.Manual, Approval: true };
     }
 
@@ -510,7 +524,8 @@ public sealed partial class TrayApp : ApplicationContext
     private void CommitMode(RunMode selected)
     {
         var previous = engine.View.Settings;
-        if (selected == previous.Mode) return;
+        // The CLI may have changed since this mode was last approved.
+        if (selected == previous.Mode && (previous.Approval || selected == RunMode.Monitor)) return;
         if (!ConfirmMode(selected, previous))
         {
             mode.SelectedIndex = (int)engine.View.Settings.Mode;
@@ -701,6 +716,7 @@ public sealed partial class TrayApp : ApplicationContext
         if (window.WindowState == FormWindowState.Minimized)
             window.WindowState = FormWindowState.Normal;
         window.Show();
+        if (window.TopLevel) OpenGlass();
         // The first Show can inherit SW_HIDE from the process launcher.
         if (!IsWindowVisible(window.Handle)) ShowNativeWindow(window.Handle, 5); // SW_SHOW
         window.Activate();
@@ -737,6 +753,7 @@ public sealed partial class TrayApp : ApplicationContext
         if (disposing)
         {
             closing = true;
+            CloseGlass();
             timer.Dispose();
             tray.Visible = false;
             tray.Dispose();

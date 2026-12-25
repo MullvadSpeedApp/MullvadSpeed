@@ -11,15 +11,22 @@
     <AssemblyTitle>Mullvad 速度优选</AssemblyTitle>
     <ApplicationIcon>SpeedGauge.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>1.4.2</Version>
+    <DefineConstants>$(DefineConstants);EXTENDED</DefineConstants>
+    <Version>1.4.3</Version>
     <DebugType>embedded</DebugType>
     <PathMap>$(MSBuildProjectDirectory)=/src/App</PathMap>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/MullvadSpeed.Core.csproj" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3856.49" />
+    <None Include="../Web/dist/Web.NOTICE.txt" Link="Web.NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../Web/dist/index.html" LogicalName="MullvadSpeed.Web.html" />
     <EmbeddedResource Include="Land.bin" LogicalName="MullvadSpeed.Land.bin" />
     <EmbeddedResource Include="SpeedGauge.ico" LogicalName="MullvadSpeed.SpeedGauge.ico" />
     <None Update="Land.NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="RequireWeb" BeforeTargets="PrepareForBuild" Condition="!Exists('../Web/dist/index.html') Or !Exists('../Web/dist/Web.NOTICE.txt')">
+    <Error Text="Build the offline dashboard first. Run npm ci --ignore-scripts and npm run build in Web." />
+  </Target>
 </Project>

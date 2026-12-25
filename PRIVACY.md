@@ -6,6 +6,8 @@ This helper has no analytics, cloud sync or automatic GitHub update check. Monit
 
 The per-user installation stores settings, a network context identifier, relay names, providers, timestamps, transfer samples, errors and pending recovery information under `%LOCALAPPDATA%\MullvadSpeed\Data`. Treat the directory as sensitive. Local JSON files are not encrypted by this project. A pending recovery record can contain an exit address and relay constraints. Uninstall retains data unless you request removal.
 
+The dashboard renders a bundled page in an InPrivate WebView2 instance. The host blocks external page requests and navigation and exposes a limited set of dashboard commands. Hiding the window releases the view. WebView2 can maintain files under Data/WebView and has its own system policies. Exclude this folder from bug reports.
+
 ## When the helper sends traffic
 
 | Operation | Destination | Purpose |
@@ -20,6 +22,8 @@ The helper checks the tunnel and binds its measurement traffic to the correspond
 Switching uses the official Mullvad CLI. Serial comparisons can disrupt connected applications. A recovery attempt can fail. Check the official client before resuming sensitive activity. Do not assume uninterrupted transfers or guaranteed recovery. Live routing and failure handling require a separate authorized test.
 
 ## 本机数据与使用风险
+
+新面板使用 WebView2 的 InPrivate 模式加载内嵌页面。助手限制页面导航和外部资源请求，仅提供仪表盘数据及限定操作。隐藏窗口时释放浏览控件。运行时仍可能按系统策略维护自身文件，请勿分享 Data/WebView 目录。
 
 安全监控模式只读取本机状态，不触发测速或 Ping。助手不提供遥测、云同步或 GitHub 自动更新。配置、网络环境标识、历史成绩、错误和待恢复记录保存在当前用户的本地数据目录。请按敏感信息保管，卸载时默认保留。
 
