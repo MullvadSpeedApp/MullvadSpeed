@@ -251,7 +251,7 @@ public sealed partial class TrayApp : ApplicationContext
             {
                 if (e.Index < 0 || e.Index >= combo.Items.Count) return;
                 var selected = e.State.HasFlag(DrawItemState.Selected) && !e.State.HasFlag(DrawItemState.ComboBoxEdit);
-                using var brush = new SolidBrush(selected ? Color.FromArgb(22,76,83) : Theme.Hover);
+                using var brush = new SolidBrush(selected ? Color.FromArgb(23, 71, 77) : Theme.Hover);
                 e.Graphics.FillRectangle(brush, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, combo.Items[e.Index].ToString(), combo.Font, Rectangle.Inflate(e.Bounds,-3,0),
                     selected ? Theme.Mint : Theme.White, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
@@ -811,7 +811,26 @@ public sealed partial class TrayApp : ApplicationContext
         table.Controls.Add(input, 1, row);
     }
 
-    private static DataGridView Grid() => new()
+    private sealed class BufferedGrid : DataGridView
+    {
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SetWindowTheme(IntPtr handle, string subApp, string? subId);
+
+        public BufferedGrid()
+        {
+            DoubleBuffered = true;
+            foreach (var bar in new ScrollBar[] { VerticalScrollBar, HorizontalScrollBar })
+            {
+                bar.HandleCreated += (_, _) =>
+                {
+                    if (!SystemInformation.HighContrast && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
+                        SetWindowTheme(bar.Handle, "DarkMode_Explorer", null);
+                };
+            }
+        }
+    }
+
+    private static DataGridView Grid() => new BufferedGrid()
     {
         Dock = DockStyle.Fill,
         BackgroundColor = Theme.Panel,
@@ -837,11 +856,11 @@ public sealed partial class TrayApp : ApplicationContext
         {
             ForeColor = Ink,
             BackColor = Theme.Panel,
-            SelectionBackColor = Color.FromArgb(21, 64, 74),
+            SelectionBackColor = Color.FromArgb(25, 55, 65),
             SelectionForeColor = Ink,
             Padding = new Padding(6, 6, 4, 6)
         },
-        AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(16,30,48) }
+        AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(19, 26, 42) }
     };
 
     private static void AddColumn(DataGridView target, string title, int weight, int minimum) => target.Columns.Add(new DataGridViewTextBoxColumn
@@ -860,94 +879,176 @@ public sealed partial class TrayApp : ApplicationContext
 
     private sealed class SpeedPlot : Control
     {
+        private readonly Motion entrance;
         private HistoryPoint[] data = Array.Empty<HistoryPoint>();
         private string server = "";
+        private float reveal = 1;
+        private int hover = -1;
+        private RectangleF plot;
 
         public SpeedPlot()
         {
             Dock = DockStyle.Fill;
             BackColor = Theme.Panel;
-            DoubleBuffered = true;
-            ResizeRedraw = true;
-            AccessibleName = "所选节点的平均下载和 P10 下载速度历史";
+            DoubleBuffered = ResizeRedraw = true;
+            AccessibleName = "平均下载和 P10 下载历史。将指针移到曲线上查看各次测速。";
+            entrance = new Motion(this);
         }
 
         public void SetData(string name, HistoryPoint[] points)
         {
+            if (server == name && data.SequenceEqual(points)) return;
             server = name;
             data = points;
+            hover = -1;
+            if (points.Length == 0) { ResetMotion(); Invalidate(); return; }
+            reveal = 0;
+            entrance.Start(240, t => { reveal = t; Invalidate(); });
             Invalidate();
         }
 
-        protected override void OnPaint(PaintEventArgs args)
+        private void ResetMotion()
         {
-            base.OnPaint(args);
-            var graphics = args.Graphics;
-            if (data.Length == 0)
-            {
-                TextRenderer.DrawText(graphics, server == "深测 · 当前网络" ? "当前网络暂无有效深测记录" : "暂无已完成的测速记录", Font, ClientRectangle, Muted,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                return;
-            }
-            int scale = DeviceDpi;
-            int S(int value) => value * scale / 96;
-            var bounds = RectangleF.FromLTRB(S(62), S(39), Width - S(27), Height - S(32));
-            if (bounds.Width < S(80) || bounds.Height < S(20))
-                return;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var linePen = new Pen(Line);
-            using var downPen = new Pen(Accent, 2F);
-            using var p10Pen = new Pen(Purple, 2F) { DashStyle = DashStyle.Dash };
-            using var downBrush = new SolidBrush(Accent);
-            using var p10Brush = new SolidBrush(Purple);
-
-            int labelRight = Width - S(18);
-            TextRenderer.DrawText(graphics, server, Font, new Rectangle(S(12), S(8), S(245), S(22)), Ink, TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(graphics, "平均下载", Font, new Point(labelRight - S(165), S(8)), Accent);
-            TextRenderer.DrawText(graphics, "P10 下载", Font, new Point(labelRight - S(77), S(8)), Purple);
-
-            double highest = Math.Max(1, data.Max(point => Math.Max(point.DownMbps, point.P10Mbps)));
-            double order = Math.Pow(10, Math.Floor(Math.Log10(highest)));
-            double max = Math.Ceiling(highest / order * 2) / 2 * order;
-            for (int index = 0; index <= 3; index++)
-            {
-                float y = bounds.Bottom - bounds.Height * index / 3;
-                graphics.DrawLine(linePen, bounds.Left, y, bounds.Right, y);
-                TextRenderer.DrawText(graphics, Value(max * index / 3), Font, new Rectangle(0, (int)y - S(8), S(56), S(19)),
-                    Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
-            }
-
-            var start = data[0].At;
-            var end = data[^1].At;
-            double duration = (end - start).TotalSeconds;
-            PointF Location(HistoryPoint point, double rate) => new(
-                duration <= 0 ? bounds.Left + bounds.Width / 2 : bounds.Left + (float)((point.At - start).TotalSeconds / duration * bounds.Width),
-                bounds.Bottom - (float)(rate / max * bounds.Height));
-            var average = data.Select(point => Location(point, point.DownMbps)).ToArray();
-            var p10 = data.Select(point => Location(point, point.P10Mbps)).ToArray();
-            DrawSeries(graphics, downPen, downBrush, average);
-            DrawSeries(graphics, p10Pen, p10Brush, p10);
-
-            int labelTop = (int)bounds.Bottom + S(4);
-            if (duration <= 0)
-            {
-                TextRenderer.DrawText(graphics, ShortDate(start), Font, new Rectangle((int)bounds.Left, labelTop, (int)bounds.Width, S(19)),
-                    Muted, TextFormatFlags.HorizontalCenter);
-            }
-            else
-            {
-                TextRenderer.DrawText(graphics, ShortDate(start), Font, new Point((int)bounds.Left, labelTop), Muted);
-                TextRenderer.DrawText(graphics, ShortDate(end), Font, new Rectangle((int)bounds.Left, labelTop, (int)bounds.Width, S(19)),
-                    Muted, TextFormatFlags.Right);
-            }
+            entrance.Stop();
+            hover = -1;
+            reveal = 1;
+        }
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            if (!Visible) ResetMotion();
+            base.OnVisibleChanged(e);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) entrance.Dispose();
+            base.Dispose(disposing);
         }
 
-        private static void DrawSeries(Graphics graphics, Pen pen, Brush brush, PointF[] points)
+        private float TimeX(DateTimeOffset at)
         {
-            if (points.Length > 1)
-                graphics.DrawLines(pen, points);
-            foreach (var point in points)
-                graphics.FillEllipse(brush, point.X - 2, point.Y - 2, 4, 4);
+            var seconds = (data[^1].At - data[0].At).TotalSeconds;
+            return plot.Left + plot.Width * (seconds <= 0 ? .5f : (float)((at - data[0].At).TotalSeconds / seconds));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int nearest = -1;
+            float distance = float.MaxValue;
+            if (plot.Contains(e.Location))
+                for (int i = 0; i < data.Length; i++)
+                {
+                    float dx = Math.Abs(TimeX(data[i].At) - e.X);
+                    if (dx <= distance) { distance = dx; nearest = i; }
+                }
+            if (nearest != hover) { hover = nearest; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hover >= 0) { hover = -1; Invalidate(); }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            float s = Math.Min(DeviceDpi / 96f, Width / 346f);
+            if (s <= 0 || Height < 70 * s) return;
+            if (data.Length == 0)
+            {
+                Theme.Text(g, server == "深测 · 当前网络" ? "当前网络暂无有效深测记录" : "暂无已完成的测速记录",
+                    13 * s, Theme.Muted, 0, 0, Width, Height, center: true);
+                return;
+            }
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            plot = RectangleF.FromLTRB(49 * s, 39 * s, Width - 21 * s, Height - 28 * s);
+            int current = hover >= 0 ? hover : data.Length - 1;
+            var point = data[current];
+            float right = Width - 14 * s;
+            void Key(string title, double value, Color color, bool dashed)
+            {
+                string label = hover >= 0 || Width >= 485 * s ? $"{title}  {Value(value)}" : title;
+                float w = Theme.Measure(g, label, 12 * s);
+                Theme.Text(g, label, 12 * s, color, right - w - s, 0, w + s, 28 * s);
+                right -= w + 7 * s;
+                using var sample = new Pen(color, 2 * s) { DashStyle = dashed ? DashStyle.Dash : DashStyle.Solid };
+                g.DrawLine(sample, right - 16 * s, 14 * s, right, 14 * s);
+                right -= 31 * s;
+            }
+            Key(hover < 0 ? "P10 下载" : "P10", point.P10Mbps, Theme.Sky, true);
+            Key(hover < 0 ? "平均下载" : "平均", point.DownMbps, Theme.Mint, false);
+            Theme.Text(g, hover >= 0 ? ShortDate(point.At) : server, 12 * s, Theme.White,
+                14 * s, 0, right - 14 * s, 28 * s, true);
+
+            int steps = plot.Height < 90 * s ? 2 : 3;
+            double peak = Math.Max(0.01, data.Max(p => Math.Max(p.DownMbps, p.P10Mbps)));
+            double quantum = Math.Max(.01, Math.Pow(10, Math.Floor(Math.Log10(peak / steps))) / 2);
+            double tick = Math.Ceiling(peak / steps / quantum) * quantum;
+            using var grid = new Pen(Theme.Border);
+            for (int i = 0; i <= steps; i++)
+            {
+                float y = plot.Bottom - plot.Height * i / steps;
+                g.DrawLine(grid, plot.Left, y, plot.Right, y);
+                Theme.Text(g, Value(i * tick), 11 * s, Theme.Muted, 0, y - 9 * s, plot.Left - 9 * s,
+                    18 * s, face: Theme.Latin, right: true);
+            }
+            var start = data[0].At;
+            var end = data[^1].At;
+            bool shortSpan = (end - start).TotalMinutes < 2;
+            string Stamp(DateTimeOffset at) => shortSpan && start != end
+                ? at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : ShortDate(at);
+            void Caption(DateTimeOffset at, bool center, bool alignRight) =>
+                Theme.Text(g, Stamp(at), 11 * s, Theme.Muted, plot.Left, plot.Bottom + 4 * s,
+                    plot.Width, 20 * s, center: center, face: Theme.Latin, right: alignRight);
+            Caption(start, start == end, false);
+            if (start != end)
+            {
+                if (plot.Width >= 330 * s && (end - start).TotalSeconds > 4)
+                    Caption(start + (end - start) / 2, true, false);
+                Caption(end, false, true);
+            }
+
+            float Y(double value) => plot.Bottom - (float)(value / (tick * steps)) * plot.Height;
+            var mean = data.Select(p => new PointF(TimeX(p.At), Y(p.DownMbps))).ToArray();
+            var floor = data.Select(p => new PointF(TimeX(p.At), Y(p.P10Mbps))).ToArray();
+            if (start != end)
+            {
+                using var area = new GraphicsPath();
+                area.AddLines(mean);
+                area.AddLine(plot.Right, plot.Bottom, plot.Left, plot.Bottom);
+                area.CloseFigure();
+                using var fill = new LinearGradientBrush(plot, Color.FromArgb((int)(60 * reveal), Theme.Mint),
+                    Color.FromArgb(0, Theme.Mint), 90);
+                g.FillPath(fill, area);
+            }
+            if (hover >= 0)
+            {
+                using var cursor = new Pen(Color.FromArgb(115, Theme.Muted)) { DashStyle = DashStyle.Dot };
+                g.DrawLine(cursor, mean[current].X, plot.Top, mean[current].X, plot.Bottom);
+            }
+            DrawSeries(g, floor, current, Theme.Sky, s, true);
+            DrawSeries(g, mean, current, Theme.Mint, s, false);
+        }
+
+        private void DrawSeries(Graphics g, PointF[] series, int current, Color color, float s, bool dashed)
+        {
+            using var pen = new Pen(Color.FromArgb((int)(160 + 95 * reveal), color), (dashed ? 1.6f : 2f) * s)
+                { LineJoin = LineJoin.Round, DashStyle = dashed ? DashStyle.Dash : DashStyle.Solid };
+            if (series.Length > 1) g.DrawLines(pen, series);
+            using var dot = new SolidBrush(color);
+            if (series.Length < 22)
+                foreach (var p in series)
+                    g.FillEllipse(dot, p.X - 2 * s, p.Y - 2 * s, 4 * s, 4 * s);
+            var focus = series[current];
+            float radius = (7 + 5 * (1 - reveal)) * s;
+            dot.Color = Color.FromArgb(42, color);
+            g.FillEllipse(dot, focus.X - radius, focus.Y - radius, radius * 2, radius * 2);
+            dot.Color = Theme.Panel;
+            g.FillEllipse(dot, focus.X - 4 * s, focus.Y - 4 * s, 8 * s, 8 * s);
+            dot.Color = color;
+            g.FillEllipse(dot, focus.X - 3 * s, focus.Y - 3 * s, 6 * s, 6 * s);
         }
     }
 }

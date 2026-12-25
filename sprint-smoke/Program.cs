@@ -93,7 +93,7 @@ internal static class Program
         var root=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..",".."));
         if (Path.GetFileName(root)!="sprint-smoke") throw new InvalidOperationException("Folder mismatch");
         var version=typeof(TrayApp).Assembly.GetName().Version;
-        Require(version?.ToString()=="1.4.1.0","unexpected helper version");
+        Require(version?.ToString()=="1.4.2.0","unexpected helper version");
         Console.WriteLine($"Offline UI {version}. Fake VPN and synthetic speeds only. No physical network access.");
         // Use the same persistent message loop as the tray. DoEvents alone can uninstall
         // the UI synchronization context between the fake transfer and its continuation.
@@ -107,6 +107,7 @@ internal static class Program
                 Require(SynchronizationContext.Current is WindowsFormsSynchronizationContext, "missing UI dispatcher");
                 CheckSessionMessages();
                 foreach(var size in new[]{new Size(1100,760),new Size(880,640)}) CheckSize(root,size);
+                Console.WriteLine("PASS both sizes: synthetic speed transitions, busy scan, hidden stop and no VPN action");
             }
             finally { Application.ExitThread(); }
         }));
@@ -228,6 +229,18 @@ internal static class Program
                 }
             }
             Settle(); Shot("globe");
+            var names=Field<List<(RectangleF Bounds,RelayCity City)>>(atlas,"_names");
+            Require(names.Count is >0 and <=4, "sparse city labels");
+            foreach (var hit in Field<List<(PointF Point,RelayCity City)>>(atlas,"_hits"))
+            {
+                var pos = Point.Round(hit.Point);
+                Require(!names.Any(n => n.Bounds.Contains(pos)), "marker must remain clear of city names");
+            }
+            var named=names[0];
+            var namePoint=Point.Round(new PointF(named.Bounds.Left+named.Bounds.Width/2,named.Bounds.Top+named.Bounds.Height/2));
+            Mouse(atlas,"OnMouseMove",namePoint,MouseButtons.None);
+            Require(Field<RelayCity?>(atlas,"_hover")==named.City && !panel.Visible && vpn.SwitchCount==0,
+                "city name and projected marker share an inert hover target");
             Point PointFor(string code) => Point.Round(Field<List<(PointF Point,RelayCity City)>>(atlas,"_hits").Single(item=>item.City.CityCode==code).Point);
             var mark = PointFor("tyo");
             Mouse(atlas,"OnMouseMove",mark,MouseButtons.None);
@@ -304,7 +317,67 @@ internal static class Program
             select.Invoke(nav,new object[]{0}); Settle();
             Shot("return-to-globe");
             Require(engine.Configure(new Preferences { Mode=RunMode.Manual, Approval=true, IntervalHours=6 })=="","manual fixture");
-            redraw(); Settle(); Shot("manual"); OpenCity(); Pick(Host);
+            redraw(); Settle(); Shot("manual");
+            // Feed only dashboard copies to the renderer. No engine task, network or saved measurement.
+            {
+                var original = engine.View;
+                var display = overview.GetType().GetMethod("Display",Flags)!;
+                var lastTick = overview.GetType().GetField("_lastTick",Flags)!;
+                var samples = Field<Queue<(double Down, double Up)>>(overview,"_samples");
+                var saved = samples.ToArray();
+                var numbers = Field<object>(overview,"_numbers");
+                var scan = Field<object>(overview,"_scan");
+                bool Active(object motion) => (bool)motion.GetType().GetProperty("Running",Flags)!.GetValue(motion)!;
+                bool allowed = (bool)scan.GetType().GetMethod("Allowed",Flags | BindingFlags.Static)!
+                    .Invoke(null,new object[] { overview })!;
+                void ShowSample(Dashboard sample)
+                {
+                    lastTick.SetValue(overview,Environment.TickCount64-3000L);
+                    display.Invoke(overview,new object[] { sample, sample.Message, false, false });
+                }
+                samples.Clear();
+                double[] down = { 44,58,87,122,91,86,135,143,195,179,133,104,98,112,121,152,198,243,
+                    235,212,192,198,214,254,293,268,235,202,215,220,259,264,311,290,315 };
+                for (int i=0; i<down.Length; i++)
+                    samples.Enqueue((down[i], 14 + 7*Math.Sin(i*.43) + 4*Math.Cos(i*.96) + .24*i));
+                var demo = original with
+                {
+                    DownMbps=328.6, UpMbps=24.75, LastRun=DateTimeOffset.Now.AddMinutes(-14),
+                    TotalBytes=3488L<<20, WindowBytes=584L<<20, Message="模拟数据 · 已完成上一轮测速"
+                };
+                ShowSample(demo);
+                Require(samples.Count==36 && samples.Last()==(demo.DownMbps,demo.UpMbps) && !Active(scan),
+                    "synthetic samples must reach the overview without starting the scan");
+                Require(Active(numbers)==allowed,"speed transition should follow system motion preferences");
+                void SettleNumbers()
+                {
+                    long until = Environment.TickCount64 + 3000;
+                    while (Active(numbers) && Environment.TickCount64<until) { Application.DoEvents(); Thread.Sleep(15); }
+                    Require(!Active(numbers),"number transition must settle");
+                }
+                SettleNumbers();
+                Shot("telemetry");
+                var busy = demo with { Busy=true, DownMbps=371.2, UpMbps=32.6, Message="模拟测速 · 正在深测 " + Host };
+                ShowSample(busy);
+                var stop = Field<Button>(overview,"_cancel");
+                stop.Enabled = true; // Mirrors TrayApp.Render for the synthetic busy state.
+                Require(stop.Visible && Active(scan)==allowed, "busy indicator or reduced motion");
+                SettleNumbers();
+                Shot("global-progress");
+                ShowSample(busy with { DownMbps=387.7, UpMbps=31.2 });
+                overview.Hide();
+                Require(!Active(scan) && !Active(numbers),"hidden overview must stop both animations");
+                samples.Clear();
+                foreach (var point in saved) samples.Enqueue(point);
+                lastTick.SetValue(overview,Environment.TickCount64);
+                redraw();
+                overview.Show();
+                redraw();
+                Require(!Active(scan) && !stop.Visible && ReferenceEquals(original,engine.View) &&
+                    vpn.SwitchCount==0 && vpn.Trace.Count==0 && vpn.Probes.Count==0 && vpn.BlockedCalls==0,
+                    "previewing busy motion must not start any VPN operation");
+            }
+            OpenCity(); Pick(Host);
             Require(!action.Enabled || !action.Visible,"current relay must not reconnect");
             Pick(Untested); Shot("unmeasured");
             Require(!history.Visible || history.Rows.Count==0,"untested relay must have no measured values");
@@ -435,6 +508,10 @@ internal static class Program
             WaitFor(()=>vpn.Waiting || !engine.View.Busy, "probe timeout");
             Require(vpn.Waiting && engine.View.CityProbe?.Running==true && !action.Enabled,"probe progress and switch interlock");
             Settle(); Shot("progress");
+            var rail=Field<Control>(panel,"rail");
+            Require(rail.Visible && rail.AccessibleName==$"{engine.View.Message}，已完成 {engine.View.CityProbe!.Rows.Count} / {engine.View.CityProbe.Total}" &&
+                Field<string>(panel,"activeHost").Length>0 && engine.View.CityProbe!.Rows.Count>0,
+                "live progress names the actual host reported by the fake engine");
             Require(nodes.FirstDisplayedScrollingRowIndex==0 && probe.Text=="停止测速","progress must show first rank and stop action");
             vpn.Resume();
             WaitFor(()=>!engine.View.Busy && !Field<bool>(ui,"runningRequest") &&
@@ -444,6 +521,18 @@ internal static class Program
             vpn.AllowProbe=false;
             vpn.EnableSimulatedChange=false;
             Settle(); Shot("final-ranking");
+            var sweep=Field<object>(panel,"sweep");
+            Require(!rail.Visible && !(bool)sweep.GetType().GetProperty("Running",Flags)!.GetValue(sweep)!,
+                "no lingering busy UI or active progress timer");
+            var chart=Field<Control>(panel,"chart");
+            var plot=Field<RectangleF>(chart,"plot");
+            var cursor=Point.Round(new PointF(plot.Left+plot.Width/2,plot.Top+plot.Height/2));
+            Mouse(chart,"OnMouseMove",cursor,MouseButtons.None);
+            Require(Field<int>(chart,"hover")>=0,"historical point readout");
+            Shot("chart-hover");
+            Mouse(chart,"OnMouseMove",Point.Empty,MouseButtons.None);
+            Require(Field<int>(chart,"hover")==-1,"historical readout clears");
+            Console.WriteLine($"PASS {size.Width} map labels, live progress host, stopped sweep and historical point readout");
             Require(!Field<Label>(panel,"note").Text.Contains("10 分钟") && !engine.View.Message.Contains("10 分钟"),
                 "the city results must not mention a ten-minute deadline");
             Require(nodes.FirstDisplayedScrollingRowIndex==0,"finished list should start at first rank");

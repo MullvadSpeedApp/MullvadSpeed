@@ -4,7 +4,7 @@ namespace MullvadSpeed.App;
 
 public sealed partial class TrayApp
 {
-    private sealed class CityPanel : Panel
+    private sealed partial class CityPanel : Panel
     {
         private readonly Engine engine;
         private readonly Func<bool> enableManual;
@@ -37,7 +37,7 @@ public sealed partial class TrayApp
         private readonly Label source = TextLabel();
         private readonly Label target = TextLabel("", 12, true);
         private readonly Label warning = TextLabel("切换可能短暂中断网络、SSH 和下载。若连接失败，助手会尝试恢复原位置并核验保护和出口。", 10);
-        private readonly Panel body = new() { Dock = DockStyle.Fill, BackColor = Paper };
+        private readonly CitySurface body = new() { Dock = DockStyle.Fill, BackColor = Paper };
         private ManualSwitchRequest? pending;
         private RelayCity? city;
         private bool filling;
@@ -83,9 +83,9 @@ public sealed partial class TrayApp
             nodes.Columns[0].HeaderCell.Style.Padding = Padding.Empty;
             nodes.Columns[0].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
             nodes.Columns[2].DefaultCellStyle.Padding = new Padding(2, 4, 1, 4);
-            nodes.CellPainting += DrawSpeed;
+            sweep = new Motion(rail);
             motion = new Motion(nodes);
-            Disposed += (_, _) => motion.Dispose();
+            Disposed += (_, _) => { motion.Dispose(); sweep.Dispose(); };
             AddColumn(history, "时间", 98, 91);
             AddColumn(history, "类型", 46, 41);
             AddColumn(history, "网络", 44, 41);
@@ -110,6 +110,7 @@ public sealed partial class TrayApp
             };
             card.Controls.AddRange(new Control[] {question, source, target, warning, decline, accept});
             confirmPane.Controls.Add(card);
+            StyleRelayList();
             Controls.Add(body);
             Controls.Add(confirmPane);
             back.Click += (_, _) => goBack();
@@ -120,7 +121,7 @@ public sealed partial class TrayApp
             nodes.CurrentCellChanged += (_, _) => { if (!filling) ShowHistory(); };
             VisibleChanged += (_, _) =>
             {
-                if (!Visible) { motion.Stop(); barProgress = 1; Dismiss(); }
+                if (!Visible) { sweep.Stop(); motion.Stop(); barProgress = 1; Dismiss(); }
                 engine.SetCityBrowserOpen(Visible);
                 if (Visible) RefreshView(engine.View);
             };
@@ -130,24 +131,35 @@ public sealed partial class TrayApp
         {
             base.OnLayout(e);
             if (body == null || Width < 200 || Height < 200) return;
-            float scale = Math.Min(DeviceDpi / 96f, Math.Min(Width / 824f, Height / 495f));
+            scale = Math.Min(DeviceDpi / 96f, Math.Min(Width / 824f, Height / 495f));
             int S(int px) => (int)Math.Round(px * scale);
-            int pad = S(26), gap = S(22);
-            int top = S(87), bottom = Height - S(91);
+            int pad = S(22), gap = S(16);
+            int top = S(84), bottom = Height - S(84);
             int split = pad + (int)((Width - 2 * pad - gap) * (Width / scale < 940 ? .453 : .428));
             int right = split + gap, span = Width - right - pad;
             back.SetBounds(pad, S(24), S(110), S(38));
             heading.SetBounds(pad + S(127), S(18), Width - 2 * pad - S(525), S(48));
             count.SetBounds(Width - pad - S(394), S(21), S(212), S(43));
             probe.SetBounds(Width - pad - S(163), S(20), S(163), S(44));
-            nodes.SetBounds(pad, top, split - pad, bottom - top);
-            selected.SetBounds(right, top, span, S(27));
-            detail.SetBounds(right, top + S(30), span, S(26));
-            int chartTop = top + S(65);
+            listBox = Rectangle.FromLTRB(pad, top, split, bottom);
+            detailBox = Rectangle.FromLTRB(right, top, right + span, bottom);
+            int inset = S(9);
+            rail.SetBounds(pad + inset, top + inset, listBox.Width - inset * 2, S(48));
+            int tableTop = rail.Visible ? rail.Bottom + S(3) : top + inset;
+            nodes.RowTemplate.Height = S(42);
+            nodes.ColumnHeadersHeight = S(34);
+            history.RowTemplate.Height = S(34);
+            history.ColumnHeadersHeight = S(31);
+            nodes.SetBounds(pad + inset, tableTop, listBox.Width - 2 * inset, bottom - tableTop - inset);
+            selected.SetBounds(right + S(17), top + S(9), span - S(148), S(27));
+            detail.SetBounds(right + S(17), top + S(35), span - S(148), S(24));
+            int chartTop = top + S(67);
             int chartHeight = (int)((bottom - chartTop) * .46);
-            chart.SetBounds(right, chartTop, span, chartHeight);
-            history.SetBounds(right, chartTop + chartHeight + S(12), span, bottom - chartTop - chartHeight - S(12));
-            empty.SetBounds(right, chartTop, span, bottom - chartTop);
+            chart.SetBounds(right + inset, chartTop, span - 2 * inset, chartHeight);
+            int historyTop = chart.Bottom + S(7);
+            history.SetBounds(right + inset, historyTop, span - 2 * inset, bottom - historyTop - inset);
+            empty.SetBounds(right + inset, chartTop, span - 2 * inset, bottom - chartTop - inset);
+            body.Invalidate();
             action.SetBounds(Width - pad - S(166), bottom + S(21), S(166), S(46));
             pin.SetBounds(Width - pad - S(318), bottom + S(21), S(140), S(46));
             note.SetBounds(pad, bottom + S(9), Width - 2 * pad - S(331), S(68));
@@ -185,7 +197,7 @@ public sealed partial class TrayApp
             var best = scores.Values.Max(r => r.Mbps) ?? 0;
             heading.Text = $"{Places.Name(value)}  ·  {Places.Country(value)}";
             count.Text = round == null ? $"{value.Relays.Count} 个节点" :
-                round.Running ? $"正在快测   {scores.Count} / {round.Total}" :
+                round.Running ? $"城市快测   ·   {round.Total} 个节点" :
                 $"{round.At.ToLocalTime():MM-dd HH:mm}  ·  {scores.Values.Count(x => round.PingWeight > 0 ? x.WeightedScore != null : x.Mbps != null)}/{round.Total} 有效";
             count.ForeColor = round == null ? Muted : Accent;
             nodes.Columns[0].Visible = round != null;
@@ -235,6 +247,7 @@ public sealed partial class TrayApp
                     cell.Style.ForeColor = score?.Mbps != null ? (rank == 1 ? Accent : Theme.Sky) :
                         latest != null ? Theme.Sky : score != null ? Theme.Amber : Muted;
                     if (score?.Mbps is double rate && best > 0) cell.Tag = rate / best;
+                    else if (round == null && latest != null) cell.Tag = latest.MeanMbps;
                     if (latest != null)
                         cell.ToolTipText = $"{LocalDate(latest.At)} · {Kind(latest)} · {Network(latest)}网络";
                     if (relay.Hostname == (keep ?? view.Node)) chosen = i;
@@ -247,7 +260,17 @@ public sealed partial class TrayApp
                 }
             }
             finally { nodes.ResumeLayout(); filling = false; }
+            if (round == null)
+            {
+                // Scale each last valid result against the fastest visible history.
+                double peak = nodes.Rows.Cast<DataGridViewRow>()
+                    .Select(r => r.Cells[3].Tag as double? ?? 0).DefaultIfEmpty(0).Max();
+                foreach (DataGridViewRow row in nodes.Rows)
+                    if (row.Cells[3].Tag is double last)
+                        row.Cells[3].Tag = peak > 0 ? Math.Clamp(last / peak, 0, 1) : 0;
+            }
             if (changed && round != null) AnimateRanking();
+            hoveredRow = -1;
             ShowHistory();
         }
 
@@ -255,21 +278,6 @@ public sealed partial class TrayApp
         {
             barProgress = 0;
             motion.Start(220, t => { barProgress = t; nodes.InvalidateColumn(3); });
-        }
-
-        private void DrawSpeed(object? sender, DataGridViewCellPaintingEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex != 3 || nodes.Rows[e.RowIndex].Cells[3].Tag is not double portion) return;
-            e.PaintBackground(e.CellBounds, true);
-            var b = e.CellBounds;
-            int w = (int)Math.Round((b.Width - 12) * portion * barProgress);
-            if (w > 0)
-            {
-                using var brush = new SolidBrush(portion >= 1 ? Accent : Theme.Sky);
-                e.Graphics!.FillRectangle(brush, b.Left + 5, b.Bottom - 5, w, 2);
-            }
-            e.PaintContent(e.CellBounds);
-            e.Handled = true;
         }
 
         private static string Kind(RelayHistory row) => row.Deep ? "深测" : "快测";
@@ -283,7 +291,12 @@ public sealed partial class TrayApp
             var rows = host == null ? Array.Empty<RelayHistory>() : engine.GetRelayHistory(host.Hostname);
             selected.Text = host == null ? "暂无可用节点" : host.Hostname + (host.Hostname == lastNode ? "   ·   当前出口" : "") +
                 (host.Hostname == engine.View.Settings.PinnedHostname ? "   ·   已固定" : "");
-            detail.Text = host == null ? "" : $"{host.Provider}  ·  {(host.Owned ? "自有" : "租用")}  ·  历史 {rows.Count} 次  ·  Mb/s";
+            detail.Text = host == null ? "" : $"{host.Provider}  ·  {(host.Owned ? "自有" : "租用")}  ·  历史 {rows.Count} 次";
+            var latest = rows.FirstOrDefault(r => r.Valid && r.SameNetwork) ?? rows.FirstOrDefault(r => r.Valid);
+            var rate = displayed == null ? latest?.MeanMbps : displayed.Rows.FirstOrDefault(r => r.Hostname == host?.Hostname)?.Mbps;
+            metric = rate.HasValue ? Value(rate.Value) : "";
+            metricLabel = displayed != null ? "本轮下载" : latest is { SameNetwork: false } ? "其他网络" : "最近下载";
+            body.Invalidate(detailBox);
             empty.Visible = rows.Count == 0;
             empty.Text = host == null ? "当前城市已无可用节点" : "此节点暂无测速记录";
             history.Visible = chart.Visible = rows.Count > 0;
@@ -314,6 +327,8 @@ public sealed partial class TrayApp
                 Dismiss();
             if (latest == null)
             {
+                sweep.Stop();
+                rail.Visible = false;
                 action.Enabled = false;
                 pin.Enabled = false;
                 probe.Enabled = view.Busy && probing;
@@ -328,6 +343,7 @@ public sealed partial class TrayApp
 
         private void UpdateAction(Dashboard view)
         {
+            SetProbeStatus(view);
             if (transientUntil != 0 && Environment.TickCount64 >= transientUntil)
             {
                 transientUntil = 0;
@@ -350,7 +366,8 @@ public sealed partial class TrayApp
             ((SurfaceButton)probe).Primary = !ranked || probing;
             probe.Text = probe.AccessibleName = probing ? "停止测速" : "只测这个城市";
             probe.Enabled = probing ? view.Busy && !stopping : pinned.Length == 0 && ready && city?.Relays.Count > 0;
-            if (view.Busy) note.Text = stopping ? "已请求停止，等待核验原位置和保护…" : view.Message;
+            if (view.Busy) note.Text = stopping ? "已请求停止，等待核验原位置和保护…" :
+                rail.Visible && activeHost.Length > 0 ? "依次临时切换测速，结束后核验原位置和保护。不会自动选用节点。" : view.Message;
             else if (view.RecoveryPending) note.Text = "原位置尚未核验。请返回全球概览，先核验恢复记录。";
             else if (result != null) note.Text = result;
             else if (pinned.Length != 0) note.Text = $"已固定 {pinned}，暂停优选。切换至固定节点仍需确认。";

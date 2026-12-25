@@ -17,6 +17,10 @@ The switching adapter targets the Mullvad **2026.5** CLI and daemon. It checks c
 
 During shutdown, restart or sign-out, the assistant pauses polling and discards interrupted status checks. If Windows cancels the request, the first fresh check only restores monitoring. CLI errors during normal use still raise alerts.
 
+Select a city label or marker on the globe to browse relays. The mint dot marks the current exit and a side bar marks your selection. During a city test the progress strip shows the active relay and counts completed attempts, including unsuccessful ones. Hover over the history chart to read the mean and P10 for a sample. Hiding the window stops animation. With Windows animations disabled, readings and progress still update.
+
+![City test in progress using simulated relays and speeds](docs/progress.png)
+
 ## Choose what matters
 
 | Preset | Download | Stability | Upload | Ping |

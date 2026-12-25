@@ -6,16 +6,16 @@ namespace MullvadSpeed.App;
 
 internal static class Theme
 {
-    internal static readonly Color Base = Color.FromArgb(7, 14, 26);
-    internal static readonly Color Panel = Color.FromArgb(14, 25, 42);
-    internal static readonly Color Hover = Color.FromArgb(24, 47, 67);
-    internal static readonly Color Border = Color.FromArgb(34, 52, 73);
-    internal static readonly Color White = Color.FromArgb(235, 244, 252);
-    internal static readonly Color Muted = Color.FromArgb(149, 171, 195);
-    internal static readonly Color Mint = Color.FromArgb(67, 233, 193);
-    internal static readonly Color Sky = Color.FromArgb(106, 175, 255);
-    internal static readonly Color Lilac = Color.FromArgb(175, 151, 255);
-    internal static readonly Color Amber = Color.FromArgb(255, 193, 100);
+    internal static readonly Color Base = Color.FromArgb(9, 12, 21);
+    internal static readonly Color Panel = Color.FromArgb(17, 23, 37);
+    internal static readonly Color Hover = Color.FromArgb(28, 40, 65);
+    internal static readonly Color Border = Color.FromArgb(41, 50, 73);
+    internal static readonly Color White = Color.FromArgb(243, 246, 255);
+    internal static readonly Color Muted = Color.FromArgb(162, 174, 198);
+    internal static readonly Color Mint = Color.FromArgb(86, 237, 203);
+    internal static readonly Color Sky = Color.FromArgb(132, 180, 255);
+    internal static readonly Color Lilac = Color.FromArgb(170, 155, 255);
+    internal static readonly Color Amber = Color.FromArgb(255, 195, 116);
     internal const string Latin = "Segoe UI";
     internal const string Mono = "Consolas";
     internal const string Chinese = "Microsoft YaHei UI";
@@ -42,6 +42,43 @@ internal static class Theme
         g.FillPath(brush, path);
         if (outline.A > 0) g.DrawPath(pen, path);
     }
+    // A highlight follows the actual rounded perimeter. No cached bitmaps or per-frame masks.
+    internal static void Beam(Graphics g, RectangleF rect, float radius, Color color, float phase)
+    {
+        if (rect.Width < 4 || rect.Height < 4) return;
+        using var path = Round(rect, radius);
+        path.Flatten(null, .4f);
+        var points = path.PathPoints;
+        float length = 0;
+        float Distance(int i)
+        {
+            var a = points[i];
+            var b = points[(i + 1) % points.Length];
+            return MathF.Sqrt((a.X-b.X)*(a.X-b.X) + (a.Y-b.Y)*(a.Y-b.Y));
+        }
+        for (int i = 0; i < points.Length; i++) length += Distance(i);
+        float at = (phase - MathF.Floor(phase)) * length;
+        for (int i = 0; i < points.Length; i++)
+        {
+            float step = Distance(i);
+            if (step <= 0 || at > step) { at -= step; continue; }
+            var a = points[i]; var b = points[(i + 1) % points.Length];
+            float x = a.X + (b.X - a.X) * at / step;
+            float y = a.Y + (b.Y - a.Y) * at / step;
+            float spread = Math.Min(rect.Width * .33f, 106 * g.DpiX / 96f);
+            using var spot = new GraphicsPath();
+            spot.AddEllipse(x - spread, y - spread, spread * 2, spread * 2);
+            using var light = new PathGradientBrush(spot)
+            {
+                CenterColor = Color.FromArgb(255, Blend(color, White, .46f)),
+                SurroundColors = new[] { Color.FromArgb(0, color) }
+            };
+            using var pen = new Pen(light, 1.9f * g.DpiX / 96f);
+            g.DrawPath(pen, path);
+            return;
+        }
+    }
+
     internal static void Text(Graphics g, string value, float size, Color color, float x, float y, float width, float height,
         bool bold = false, bool center = false, string face = Chinese, bool wrap = false, bool right = false)
     {
@@ -92,7 +129,7 @@ internal static class Theme
     }
 }
 
-// UI-thread, one-shot transitions. No polling between interactions, even in the tray.
+// UI-thread transitions. Only active work has a loop, and only while visible.
 internal sealed class Motion : IDisposable
 {
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
@@ -108,32 +145,56 @@ internal sealed class Motion : IDisposable
         _owner = owner;
         _timer.Tick += Tick;
     }
-    internal void Start(int duration, Action<float> frame)
+    private bool _loop;
+    internal static bool Allowed(Control owner)
+    {
+        const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
+        return owner.Visible && owner.Enabled && owner.IsHandleCreated &&
+            owner.FindForm()?.WindowState != FormWindowState.Minimized &&
+            !SystemInformation.HighContrast && !SystemInformation.TerminalServerSession &&
+            SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out var animate, 0) && animate != 0;
+    }
+    internal void Start(int duration, Action<float> frame) => Begin(duration, frame, false);
+    internal void Loop(int duration, Action<float> frame) => Begin(duration, frame, true);
+
+    private void Begin(int duration, Action<float> frame, bool loop)
     {
         Stop();
-        const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
-        if (!_owner.Visible || !_owner.Enabled || !_owner.IsHandleCreated ||
-            SystemInformation.HighContrast || SystemInformation.TerminalServerSession ||
-            !SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out var animate, 0) || animate == 0)
+        if (!Allowed(_owner))
         {
-            frame(1);
+            frame(loop ? 0 : 1);
             return;
         }
         _start = Environment.TickCount64;
-        _duration = duration;
+        _duration = Math.Max(1, duration);
         _frame = frame;
+        _loop = loop;
+        _timer.Interval = loop ? 33 : 16;
         _timer.Start();
     }
     private void Tick(object? sender, EventArgs e)
     {
         if (_frame is not { } frame) return;
-        float t = (Environment.TickCount64 - _start) / (float)_duration;
-        if (t >= 1 || !_owner.Visible || _owner.FindForm()?.WindowState == FormWindowState.Minimized)
+        long elapsed = Environment.TickCount64 - _start;
+        if (!_owner.Visible || !_owner.Enabled || _owner.FindForm()?.WindowState == FormWindowState.Minimized ||
+            (!_loop && elapsed >= _duration))
         {
             Stop();
-            frame(1);
+            frame(_loop ? 0 : 1);
+            return;
         }
-        else frame(1 - (1 - t) * (1 - t) * (1 - t));
+        if (_loop)
+        {
+            if (elapsed >= _duration)
+            {
+                if (!Allowed(_owner)) { Stop(); frame(0); return; }
+                _start += elapsed / _duration * _duration;
+            }
+            frame(elapsed % _duration / (float)_duration);
+            return;
+        }
+        float t = elapsed / (float)_duration;
+        frame(1 - (1 - t) * (1 - t) * (1 - t));
     }
     internal void Stop() { _timer.Stop(); _frame = null; }
     public void Dispose() { _frame = null; _timer.Dispose(); }
@@ -154,12 +215,15 @@ internal sealed class SurfaceButton : Button
         set { if (_selected != value) { _selected = value; Transition(); } }
     }
     internal string Symbol { get; init; } = "";
-    private readonly Motion _motion;
+    private readonly Motion _motion, _ripple;
+    private float _wave = 1;
+    private Point _origin;
     private bool _hover, _selected;
     private float _warmth, _selection;
     internal SurfaceButton()
     {
         _motion = new(this);
+        _ripple = new(this);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         BackColor = Theme.Base; ForeColor = Theme.White;
@@ -177,6 +241,14 @@ internal sealed class SurfaceButton : Button
             Invalidate();
         });
     }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left || !Enabled || Navigation) return;
+        _origin = e.Location;
+        _wave = 0;
+        _ripple.Start(380, t => { _wave = t; Invalidate(); });
+    }
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Transition(); }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; Transition(); }
     protected override void OnVisibleChanged(EventArgs e)
@@ -184,6 +256,7 @@ internal sealed class SurfaceButton : Button
         if (!Visible)
         {
             _motion?.Stop();
+            _ripple?.Stop(); _wave = 1;
             _hover = false;
             _warmth = 0;
             _selection = Selected ? 1 : 0;
@@ -192,7 +265,7 @@ internal sealed class SurfaceButton : Button
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _motion.Dispose();
+        if (disposing) { _motion.Dispose(); _ripple.Dispose(); }
         base.Dispose(disposing);
     }
     protected override void OnPaint(PaintEventArgs e)
@@ -203,14 +276,34 @@ internal sealed class SurfaceButton : Button
         g.Clear(Parent?.BackColor ?? Theme.Base);
         float s = Math.Min(DeviceDpi / 96f, Height / (Navigation ? 44f : 36f));
         var rect = new RectangleF(1, 1, Width - 2, Height - 2);
-        if (!Navigation && Primary && Enabled)
+        if (Navigation)
+        {
+            var tab = RectangleF.Inflate(rect, -3 * s, 0);
+            tab.Height = 36 * s;
+            tab.Y = (Height - tab.Height) * .5f;
+            float intensity = Math.Max(_warmth * .52f, _selection);
+            if (intensity > 0)
+                Theme.Box(g, tab, 10 * s, Theme.Blend(Theme.Base, Theme.Hover, intensity * .88f),
+                    Color.FromArgb((int)(136 * _selection), Theme.Border));
+        }
+        else if (Primary && Enabled)
         {
             using var path = Theme.Round(rect, 10 * s);
             using var gradient = new LinearGradientBrush(rect, Theme.Blend(Theme.Mint, Color.FromArgb(131, 255, 222), _warmth),
-                Theme.Blend(Color.FromArgb(48, 205, 214), Color.FromArgb(105, 229, 228), _warmth), 10);
+                Theme.Blend(Color.FromArgb(74, 208, 226), Color.FromArgb(131, 240, 237), _warmth), 16);
             g.FillPath(gradient, path);
         }
         else if (!Navigation) Theme.Box(g, rect, 10 * s, Enabled ? Theme.Blend(Theme.Panel, Theme.Hover, _warmth) : Theme.Panel, Theme.Border);
+        if (!Navigation && _wave < 1)
+        {
+            var state = g.Save();
+            using var clip = Theme.Round(rect, 10 * s);
+            g.SetClip(clip, CombineMode.Intersect);
+            using var tint = new SolidBrush(Color.FromArgb((int)(82 * (1 - _wave)), Primary ? Color.White : Theme.Sky));
+            float r = Math.Max(Width, Height) * _wave;
+            g.FillEllipse(tint, _origin.X - r, _origin.Y - r, r * 2, r * 2);
+            g.Restore(state);
+        }
         var ink = !Enabled ? Theme.Muted : Navigation ?
             Theme.Blend(Theme.Blend(Theme.Muted, Theme.White, _warmth), Theme.Mint, _selection) :
             Primary ? Theme.Base : Theme.White;
@@ -222,12 +315,6 @@ internal sealed class SurfaceButton : Button
         float left = Math.Max(3, (Width - tw - gap) / 2);
         if (icon) Theme.Glyph(g, Symbol, 16 * s, ink, left - 1, 0, 18 * s, Height);
         Theme.Text(g, Text, size, ink, gap, 0, Width - gap, Height, !Navigation || Selected, true);
-        if (Navigation && _selection > 0)
-        {
-            float half = (Width / 2f - left) * _selection;
-            using var pen = new Pen(Theme.Mint, Math.Max(2, 2 * s));
-            g.DrawLine(pen, Width / 2f - half, Height - 2, Width / 2f + half, Height - 2);
-        }
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -5, -5), ink, BackColor);
     }
 }
@@ -288,12 +375,14 @@ internal sealed class NavigationBar : Panel
         var g = e.Graphics;
         float s = Math.Min(Width / 895f, DeviceDpi / 96f);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Theme.DrawBrand(g, 47 * s, Height * .5f, 43 * s);
-        Theme.Text(g, "Mullvad Speed", 19 * s, Theme.White, 76 * s, 0, 158 * s, Height, true, face: Theme.Latin);
+        Theme.DrawBrand(g, 46 * s, Height * .5f, 39 * s);
+        Theme.Text(g, "MullvadSpeed", 19 * s, Theme.White, 74 * s, 0, 158 * s, Height, true, face: Theme.Latin);
         var color = _mode.Contains("待授权") ? Theme.Amber : _mode.Contains("全自动") ? Theme.Lilac :
             _mode.Contains("手动") ? Theme.Sky : Theme.Mint;
         float span = Math.Min(162 * s, Theme.Measure(g, _mode, 13 * s, true) + 5 * s);
-        float left = Width - 29 * s - span;
+        float left = Width - 36 * s - span;
+        Theme.Box(g, new RectangleF(left - 34 * s, Height / 2f - 15 * s, span + 46 * s, 30 * s),
+            15 * s, Color.FromArgb(16, color), Color.FromArgb(43, color));
         using var dot = new SolidBrush(Color.FromArgb(35, color));
         g.FillEllipse(dot, left - 24 * s, Height / 2f - 8 * s, 16 * s, 16 * s);
         dot.Color = color;

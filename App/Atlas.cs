@@ -44,12 +44,14 @@ internal sealed class Atlas : Control
     private const double Rad = Math.PI / 180;
     private double _lat = 29, _lon = 18, _zoom = 1;
     private double _zoomGoal = 1;
-    private readonly Motion _camera;
+    private readonly Motion _camera, _focus;
+    private float _lift = 1;
     private bool _turning;
     private Bitmap? _earth;
     private RelayCity? _active, _hover;
     private IReadOnlyList<RelayCity> _cities = Array.Empty<RelayCity>();
     private readonly List<(PointF Point, RelayCity City)> _hits = new();
+    private readonly List<(RectangleF Bounds, RelayCity City)> _names = new();
     private bool _pressed, _drag;
     private Point _origin, _last;
     private RelayCity? _pressedCity;
@@ -57,15 +59,15 @@ internal sealed class Atlas : Control
     private readonly ToolTip _tips = new();
     private string _legend = "";
     private float ScaleUnit => DeviceDpi / 96f;
-    private float Radius => Math.Min(Width * .39f, Height * .428f) * (float)_zoom;
+    private float Radius => Math.Min(Width * .39f, Height * .414f) * (float)_zoom;
     private float CX => Width * .49f;
-    private float CY => Height * .486f;
+    private float CY => Height * .476f;
 
     internal event Action<RelayCity>? CityClicked;
 
     internal Atlas()
     {
-        _camera = new(this);
+        _camera = new(this); _focus = new(this);
         BackColor = Theme.Base;
         DoubleBuffered = ResizeRedraw = true;
         TabStop = true;
@@ -77,6 +79,7 @@ internal sealed class Atlas : Control
         var selected = Places.Active(view);
         if (ReferenceEquals(_cities, view.Cities) && selected == _active) return;
         _pressedCity = null;
+        _names.Clear();
         _cities = view.Cities;
         _legend = _cities.Count == 0 ? "等待节点列表" :
             $"{_cities.Select(c => c.CountryCode).Distinct().Count()} 个国家和地区   ·   {_cities.Count} 座城市   ·   {_cities.Sum(c => c.Count)} 个节点";
@@ -90,8 +93,8 @@ internal sealed class Atlas : Control
 
     private void Center(bool animate = true)
     {
-        double lat = Math.Clamp((_active?.Latitude ?? 32) - 5, -64, 64);
-        double lon = (_active?.Longitude ?? 0) + 17;
+        double lat = Math.Clamp((_active?.Latitude ?? 32) - 8, -64, 64);
+        double lon = (_active?.Longitude ?? 0) + 12;
         if (animate) MoveTo(lat, lon, 1);
         else
         {
@@ -133,6 +136,7 @@ internal sealed class Atlas : Control
     {
         _pressedCity = null;
         _hover = null;
+        _names.Clear();
         _earth?.Dispose();
         _earth = null;
         Invalidate();
@@ -141,11 +145,11 @@ internal sealed class Atlas : Control
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        if (!Visible) { StopMotion(); EndGesture(); ResetImage(); }
+        if (!Visible) { _focus.Stop(); StopMotion(); EndGesture(); ResetImage(); }
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _camera.Dispose(); _earth?.Dispose(); _tips.Dispose(); }
+        if (disposing) { _camera.Dispose(); _focus.Dispose(); _earth?.Dispose(); _tips.Dispose(); }
         base.Dispose(disposing);
     }
 
@@ -179,23 +183,33 @@ internal sealed class Atlas : Control
                 int i = (int)u, j = (int)v;
                 bool land = Land(mask, i, j);
                 bool coast = land && (!Land(mask, i - 1, j) || !Land(mask, i + 1, j) || !Land(mask, i, j - 1) || !Land(mask, i, j + 1));
-                double light = Math.Clamp(.54 - x * .4 + y * .43 + z * .16, .08, 1);
+                // Directional lighting on the sphere normal, an indigo terminator
+                // and a grazing ice-blue rim. Land detail stays in geographic space.
+                double sun = Math.Clamp(.18 - .62 * x + .84 * y + .24 * z, 0, 1);
+                double twilight = Math.Clamp(.26 + .75 * x + .32 * y - .14 * z, 0, 1);
                 double rim = 1 - z;
-                double haze = rim * rim * (.35 + light);
-                double glint = Math.Pow(rim, 5) * (.55 + light);
-                double detail = 0;
+                double air = rim * rim * (.23 + .95 * sun);
+                double edge = air * rim * rim * rim;
+                double facet = 0, shore = 0;
                 if (land)
                 {
-                    double px = (u + ((j / 4) & 1) * 2) % 4 - 2, py = v % 4 - 2;
-                    double fleck = Math.Max(0, 1 - (px * px + py * py) / 2.55);
-                    detail = .48 + .7 * fleck + (coast ? .39 : 0);
-                    detail *= .28 + .72 * light;
+                    // Staggered dots, filtered back to solid land near the horizon.
+                    double dx = (u + ((j / 5) & 1) * 2.5) % 5 - 2.5;
+                    double dy = v % 5 - 2.5;
+                    double dots = Math.Max(0, 1 - (dx * dx + dy * dy) * .235);
+                    double resolution = Math.Clamp((side * z - 126) / 185, 0, 1);
+                    facet = (.27 + .94 * sun + .18 * twilight) *
+                        (.52 + (.88 * dots - .18) * resolution);
+                    shore = coast ? (.23 + .76 * sun) : 0;
                 }
-                double grid = (Math.Abs(Math.IEEERemainder(lon, 15)) < .105 ||
-                               Math.Abs(Math.IEEERemainder(lat, 15)) < .105) ? .42 + z * .58 : 0;
-                data[row * side + col] = Rgb(6 + light * 4 + detail * 24 + haze * 21 + glint * 87 + grid * 10,
-                    15 + light * 27 + detail * 113 + haze * 76 + glint * 90 + grid * 19,
-                    33 + light * 43 + detail * 125 + haze * 107 + glint * 67 + grid * 22);
+                double gridDistance = Math.Min(Math.Abs(Math.IEEERemainder(lon, 15)), Math.Abs(Math.IEEERemainder(lat, 15)));
+                double grid = Math.Max(0, 1 - gridDistance * 4.2) * (.45 + .55 * z);
+                double glint = Math.Max(0, 1 - ((x + .49) * (x + .49) + (y - .59) * (y - .59)) * 2.9);
+                glint *= glint;
+                data[row * side + col] = Rgb(
+                    7 + 9 * sun + 30 * twilight + 55 * air + 95 * edge + 8 * grid + 69 * facet + 39 * shore + 23 * glint,
+                    12 + 32 * sun + 17 * twilight + 88 * air + 115 * edge + 12 * grid + 100 * facet + 61 * shore + 45 * glint,
+                    28 + 72 * sun + 62 * twilight + 139 * air + 82 * edge + 21 * grid + 111 * facet + 71 * shore + 41 * glint);
             }
         }
         var bits = bitmap.LockBits(new Rectangle(0, 0, side, side), ImageLockMode.WriteOnly, bitmap.PixelFormat);
@@ -220,32 +234,51 @@ internal sealed class Atlas : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float r = Radius, s = ScaleUnit;
         var sphere = new RectangleF(CX - r, CY - r, 2 * r, 2 * r);
-        float halo = r * 1.29f;
+        // Two falloffs outside the limb, with the bright side facing the light.
+        float halo = r * 1.32f;
         using (var path = new GraphicsPath())
         {
             path.AddEllipse(CX - halo, CY - halo, halo * 2, halo * 2);
-            using var glow = new PathGradientBrush(path) { CenterColor = Color.FromArgb(8, 108, 186), SurroundColors = new[] { Theme.Base } };
+            using var glow = new PathGradientBrush(path);
             glow.InterpolationColors = new ColorBlend
             {
-                Colors = new[] { Theme.Base, Color.FromArgb(9, 25, 47), Color.FromArgb(16, 61, 100), Color.FromArgb(36, 135, 190), Theme.Base },
-                Positions = new[] { 0f, .12f, .20f, .226f, 1f }
+                Colors = new[] { Theme.Base, Color.FromArgb(14, 20, 42), Color.FromArgb(23, 38, 82),
+                    Color.FromArgb(43, 73, 137), Color.FromArgb(88, 143, 228), Theme.Base },
+                Positions = new[] { 0f, .115f, .19f, .226f, .244f, 1f }
             };
             g.FillPath(glow, path);
         }
         var stars = new Random(778);
         using var star = new SolidBrush(Color.White);
-        for (int i = 0; i < 260; i++)
+        for (int i = 0; i < 350; i++)
         {
             int x = stars.Next(Width), y = stars.Next(Height);
-            star.Color = Color.FromArgb((int)(Math.Min(1, x / (Width * .18)) * stars.Next(28, 133)), 150, 198, 242);
-            float size = (i % 13 == 0 ? 1.8f : 1f) * s;
+            int alpha = (int)(Math.Min(1, x / (Width * .17)) * stars.Next(33, 162));
+            if (y >= Height - 31 * s) continue;
+            float size = (i % 17 == 0 ? 2.2f : 1.24f) * s;
+            star.Color = Color.FromArgb(alpha, i % 5 == 0 ? Theme.Lilac : Theme.Sky);
             g.FillEllipse(star, x, y, size, size);
         }
-        int side = Math.Clamp((int)Math.Ceiling(2 * r * 1.12), 96, _turning ? 256 : _drag ? 350 : 1120);
+        if (_zoom < 1.14 && !_turning)
+        {
+            // Graduations are a camera guide, not invented flight paths between relays.
+            using var guide = new Pen(Color.FromArgb(61, Theme.Sky), Math.Max(.8f, s * .85f));
+            float d = r + 13 * s;
+            for (int i = 0; i < 120; ++i)
+            {
+                double angle = i * Math.PI / 60;
+                float x = (float)Math.Cos(angle), y = (float)Math.Sin(angle);
+                float length = (i % 10 == 0 ? 6 : 2.4f) * s;
+                g.DrawLine(guide, CX + d * x, CY + d * y, CX + (d + length) * x, CY + (d + length) * y);
+            }
+        }
+        int side = Math.Clamp((int)Math.Ceiling(2 * r * 1.52), 96, _turning ? 238 : _drag ? 312 : 1120);
         _earth ??= RenderSphere(side);
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.DrawImage(_earth, sphere);
-        using var edge = new Pen(Color.FromArgb(185, 99, 209, 255), 1.1f * s);
+        using var rim = new LinearGradientBrush(sphere, Color.FromArgb(255, 187, 243, 255),
+            Color.FromArgb(53, 133, 134, 255), 57);
+        using var edge = new Pen(rim, 1.45f * s);
         g.DrawEllipse(edge, sphere);
         _hits.Clear();
         foreach (var c in _cities)
@@ -253,19 +286,20 @@ internal sealed class Atlas : Control
             if (!Project(c, out var p)) continue;
             _hits.Add((p, c));
             if (c == _active || c == _hover) continue;
-            Marker(g, p, Color.FromArgb(176, 227, 255), false, s);
+            Marker(g, p, Color.FromArgb(218, 237, 255), false, s);
         }
-        if (_active is not null && Project(_active, out var selected))
+        _names.Clear();
+        if (!_drag && !_camera.Running) DrawNames(g, s);
+        if (_active is not null && _hover != _active && Project(_active, out var selected))
         {
             Marker(g, selected, Theme.Mint, true, s);
             if (_hover is null && !_drag && !_turning) DrawCallout(g, selected, _active, true, s);
         }
         if (_hover is not null && Project(_hover, out var hovered))
         {
-            Marker(g, hovered, Theme.Mint, true, s);
+            Marker(g, hovered, _hover == _active ? Theme.Mint : Theme.White, true, s * (1 + .24f * _lift));
             DrawCallout(g, hovered, _hover, _hover == _active, s);
         }
-        DrawTools(g, s);
         if (CY + r > Height - 35 * s)
         {
             using var fade = new LinearGradientBrush(new RectangleF(0, Height - 49 * s, Width, 50 * s), Color.FromArgb(0, Theme.Base), Theme.Base, 90);
@@ -276,42 +310,98 @@ internal sealed class Atlas : Control
             };
             g.FillRectangle(fade, 0, Height - 49 * s, Width, 49 * s);
         }
+        DrawTools(g, s);
         Theme.Text(g, _legend, 11.5f * s, Theme.Muted, 0, Height - 30 * s, Width - 4 * s, 21 * s, center: true);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, ClientRectangle, Theme.Mint, BackColor);
+    }
+
+    // Only label a few well separated cities. Labels share the marker hit test;
+    // no label may cover a different marker or any map control.
+    private void DrawNames(Graphics g, float s)
+    {
+        var used = new List<PointF>();
+        if (_active != null && Project(_active, out var focus)) used.Add(focus);
+        foreach (var (p, city) in _hits.OrderByDescending(h => h.City.Count))
+        {
+            if (city == _active || p.X < 24 * s || p.X > Width - 24 * s ||
+                p.Y < 35 * s || p.Y > Height - 54 * s ||
+                used.Any(q => Math.Abs(q.X - p.X) < 91 * s && Math.Abs(q.Y - p.Y) < 63 * s)) continue;
+            string title = Places.Name(city);
+            float width = Theme.Measure(g, title, 11.5f * s) + 12 * s;
+            if (width > 99 * s) continue;
+            foreach (int side in new[] { p.X > CX ? 1 : -1, p.X > CX ? -1 : 1 })
+            {
+                var box = new RectangleF(side == 1 ? p.X + 7 * s : p.X - 7 * s - width,
+                    p.Y - 10 * s, width, 20 * s);
+                var safe = RectangleF.Inflate(box, 5 * s, 4 * s);
+                if (safe.Left < 3 || safe.Right > Width - 4 || safe.IntersectsWith(RectangleF.Union(Tool(0), Tool(2))) ||
+                    _hits.Any(h => safe.Contains(h.Point)) || _names.Any(n => safe.IntersectsWith(n.Bounds))) continue;
+                _names.Add((box, city));
+                used.Add(p);
+                Theme.Box(g, box, 6 * s, Color.FromArgb(166, Theme.Base), Color.Transparent);
+                Theme.Text(g, title, 11.5f * s, _hover == city ? Theme.Mint : Theme.White, box.Left, box.Top, box.Width, box.Height, center: true);
+                break;
+            }
+            if (_names.Count == 4) break;
+        }
     }
 
     private static void Marker(Graphics g, PointF p, Color color, bool main, float s)
     {
         using var brush = new SolidBrush(Color.FromArgb(main ? 56 : 32, color));
-        float a = (main ? 15 : 6) * s;
+        float a = (main ? 16 : 6) * s;
         g.FillEllipse(brush, p.X - a, p.Y - a, 2 * a, 2 * a);
         if (main)
         {
             using var ring = new Pen(color, 1.35f * s);
             g.DrawEllipse(ring, p.X - 10 * s, p.Y - 10 * s, 20 * s, 20 * s);
         }
-        a = (main ? 6 : 2.65f) * s;
-        brush.Color = Color.FromArgb(8, 33, 60);
+        a = (main ? 6.4f : 3.35f) * s;
+        brush.Color = Color.FromArgb(7, 15, 40);
         g.FillEllipse(brush, p.X - a, p.Y - a, 2 * a, 2 * a);
-        a -= (main ? 1.5f : .85f) * s;
+        a -= (main ? 1.6f : 1.1f) * s;
         brush.Color = color;
         g.FillEllipse(brush, p.X - a, p.Y - a, 2 * a, 2 * a);
     }
     private void DrawCallout(Graphics g, PointF p, RelayCity city, bool current, float s)
     {
         string name = Places.Name(city);
-        string caption = city == _hover ? $"{name}  ·  {city.Count} 个节点  ·  点击查看" :
-            name + "  ·  " + city.CityCode.ToUpperInvariant();
-        var color = current ? Theme.Mint : Color.White;
-        float w = Math.Min(Width - 20 * s, Theme.Measure(g, caption, 12 * s, true) + 28 * s), h = 31 * s;
-        bool left = p.X > Width * .45f || p.X > w + 72 * s;
-        float dy = p.Y > 80 * s ? -52 * s : 52 * s;
-        var box = new RectangleF(Math.Clamp(left ? p.X - w - 39 * s : p.X + 39 * s, 6 * s, Math.Max(6 * s, Width - w - 6 * s)),
+        bool detail = city == _hover;
+        string caption = name + "   " + city.CityCode.ToUpperInvariant();
+        var color = current ? Theme.Mint : Theme.White;
+        string info = $"{city.Count} 个节点   ›";
+        float w = Math.Min(Width - 20 * s, Math.Max(Theme.Measure(g, caption, 13 * s, true),
+            Theme.Measure(g, info, 12 * s)) + 30 * s), h = (detail ? 54 : 33) * s;
+        bool left = p.X > Width * .61f || p.X + w + 60 * s > Width;
+        float dy = (p.Y > 100 * s ? -1 : 1) * (57 + (detail ? _lift * 7 : 0)) * s;
+        var box = new RectangleF(Math.Clamp(left ? p.X - w - 46 * s : p.X + 46 * s, 6 * s, Math.Max(6 * s, Width - w - 6 * s)),
             Math.Clamp(p.Y + dy - h / 2, 6 * s, Math.Max(6 * s, Height - h - 34 * s)), w, h);
-        using var pen = new Pen(Color.FromArgb(182, color), s);
-        g.DrawLine(pen, p.X, p.Y, left ? box.Right - 6 * s : box.Left + 6 * s, box.Top + h / 2);
-        Theme.Box(g, box, 7 * s, Color.FromArgb(249, 8, 26, 42), Color.FromArgb(148, color));
-        Theme.Text(g, caption, 12 * s, color, box.X, box.Y, w, h, bold: true, center: true);
+        // Prefer open ocean to a busy cluster of cities for the callout.
+        int Overlaps(RectangleF rect) =>
+            _hits.Count(t => RectangleF.Inflate(rect, 6 * s, 6 * s).Contains(t.Point)) * 4 +
+            _names.Count(n => n.City != city && n.Bounds.IntersectsWith(rect));
+        int overlap = Overlaps(box);
+        if (overlap > 0)
+        {
+            foreach (var (xSign, ySign) in new[] { (1, -1), (1, 1), (-1, -1), (-1, 1) })
+            {
+                var other = new RectangleF(xSign < 0 ? p.X - w - 46 * s : p.X + 46 * s,
+                    p.Y + ySign * Math.Abs(dy) - h / 2, w, h);
+                if (other.Left < 5 * s || other.Right > Width - 6 * s || other.Top < 5 * s ||
+                    other.Bottom > Height - 35 * s || other.IntersectsWith(RectangleF.Union(Tool(0), Tool(2)))) continue;
+                int penalty = Overlaps(other);
+                if (penalty >= overlap) continue;
+                overlap = penalty;
+                box = other;
+                left = xSign < 0;
+            }
+        }
+        using var pen = new Pen(Color.FromArgb(185, color), 1.15f * s) { LineJoin = LineJoin.Round };
+        float tail = left ? box.Right : box.Left;
+        g.DrawLines(pen, new[] { p, new PointF(tail + (left ? 13 : -13) * s, box.Top + h * .5f), new PointF(tail, box.Top + h * .5f) });
+        Theme.Box(g, box, 10 * s, Color.FromArgb(246, 10, 19, 37), Color.FromArgb(151, color));
+        Theme.Text(g, caption, 13 * s, color, box.X, box.Y + (detail ? 4 * s : 0), w, detail ? 24 * s : h, true, true);
+        if (detail) Theme.Text(g, info, 12 * s, Theme.White, box.X, box.Y + 26 * s, w, 21 * s, center: true);
     }
     private RectangleF Tool(int n) => new(Width - 51 * ScaleUnit, Height - (148 - n * 35) * ScaleUnit, 32 * ScaleUnit, 32 * ScaleUnit);
     private int ToolAt(Point p)
@@ -359,6 +449,9 @@ internal sealed class Atlas : Control
             nearest = city;
             distance = squared;
         }
+        if (!_camera.Running)
+            foreach (var label in _names)
+                if (label.Bounds.Contains(pointer)) return label.City;
         return nearest;
     }
 
@@ -401,6 +494,9 @@ internal sealed class Atlas : Control
         var hit = _camera.Running ? null : CityAt(e.Location);
         if (_hover == hit && next == _hot) return;
         _hover = hit; _hot = next;
+        _focus.Stop();
+        _lift = hit == null ? 1 : 0;
+        if (hit != null) _focus.Start(215, t => { _lift = t; Invalidate(); });
         _tips.SetToolTip(this, next switch { 0 => "放大", 1 => "缩小", 2 => "定位当前出口", _ => "" });
         Cursor = next >= 0 || hit != null ? Cursors.Hand : Cursors.SizeAll;
         Invalidate();
@@ -432,6 +528,7 @@ internal sealed class Atlas : Control
     }
     protected override void OnMouseLeave(EventArgs e)
     {
+        _focus.Stop();
         base.OnMouseLeave(e); _hover = null; _hot = -1; Invalidate();
     }
     private void Zoom(int steps)
