@@ -77,6 +77,8 @@ public sealed partial class Engine : IDisposable
     }
 
     public Dashboard View => _view;
+    public MonitorSession Session { get; } = new();
+    private int _initializedRevision, _observedRevision;
 
     public void Start() => _watch ??= Task.Run(ObserveAsync);
 
@@ -94,15 +96,26 @@ public sealed partial class Engine : IDisposable
     public async Task RefreshAsync(bool allowAutomatic = true)
     {
         if (!await _poll.WaitAsync(0).ConfigureAwait(false)) return;
+        var revision = Session.Revision;
         var stage = "检查官方 CLI 兼容性";
         int attempts = 0;
         string? firstTimeout = null;
         try
         {
+            if (!Session.CanPoll(revision)) return;
+            bool resuming = revision != _observedRevision;
+            if (revision != _initializedRevision)
+            {
+                _initializedRevision = revision;
+                MarkMonitorUnconfirmed("Windows 已取消结束会话，正在重新确认连接…");
+                _checkAt = default;
+            }
             var now = DateTimeOffset.Now;
             if (now >= _checkAt)
             {
-                _capability = await _vpn.DetectAsync(_stop.Token).ConfigureAwait(false);
+                var detected = await Session.ReadAsync(revision, _vpn.DetectAsync, _stop.Token).ConfigureAwait(false);
+                if (!Session.CanPoll(revision)) return;
+                _capability = detected;
                 _checkAt = now.AddMinutes(10);
             }
             var previous = _net;
@@ -118,14 +131,18 @@ public sealed partial class Engine : IDisposable
                 attempts++;
                 try
                 {
-                    _status = await _vpn.StatusAsync(_stop.Token).ConfigureAwait(false);
+                    var status = await Session.ReadAsync(revision, _vpn.StatusAsync, _stop.Token).ConfigureAwait(false);
+                    if (!Session.CanPoll(revision)) return;
+                    _status = status;
                     break;
                 }
                 catch (MullvadCommandException ex) when (ex.TimedOut && attempts < 3 && allowAutomatic)
                 {
+                    if (!Session.CanPoll(revision)) return;
                     firstTimeout ??= ex.Message;
                     MarkMonitorUnconfirmed($"正在重新读取 Mullvad 状态（第 {attempts}/2 次重试）…");
                     await Task.Delay(attempts == 1 ? 400 : 1200, _stop.Token).ConfigureAwait(false);
+                    if (!Session.CanPoll(revision)) return;
                 }
             }
             _stop.Token.ThrowIfCancellationRequested();
@@ -162,6 +179,8 @@ public sealed partial class Engine : IDisposable
                     else _lowSince = default;
                 }
             }
+            if (!Session.CanPoll(revision)) return;
+            _observedRevision = revision;
             if (allowAutomatic && _lastMonitorFailure is not null)
                 Log("监控", "Mullvad 状态读取已恢复。");
             else if (allowAutomatic && firstTimeout is not null && now >= _nextRetryNote)
@@ -171,7 +190,8 @@ public sealed partial class Engine : IDisposable
             }
             _lastMonitorFailure = _monitorNotice = null;
             Publish();
-            if (firstTimeout is not null) return;
+            // The first fresh reading after cancellation only re-establishes monitoring.
+            if (resuming || firstTimeout is not null || !Session.CanPoll(revision)) return;
             stage = "检查自动优选计划";
             attempts = 0;
             var disk = _store.Read();
@@ -188,7 +208,7 @@ public sealed partial class Engine : IDisposable
             var anomaly = _lowSince != default && now >= _anomalyAfter && now - _lowSince >= TimeSpan.FromMinutes(3);
             if (changed || anomaly || View.NextRun <= now)
             {
-                if (SafeToStart(now))
+                if (Session.CanPoll(revision) && SafeToStart(now))
                 {
                     _lastDeferral = null;
                     _retryAfter = now.AddMinutes(10);
@@ -206,6 +226,11 @@ public sealed partial class Engine : IDisposable
         catch (Exception ex)
         {
             if (_stop.IsCancellationRequested) return;
+            // A failing process can exit just ahead of the Windows notification.
+            // The code alone is never proof of shutdown. Do not retry this failure.
+            if (ex is MullvadCommandException { DllInitializationFailed: true } && Session.CanPoll(revision))
+                await Task.Delay(500).ConfigureAwait(false);
+            if (_stop.IsCancellationRequested || !Session.CanPoll(revision)) return;
             if (!_capability.CanSwitch) _checkAt = default;
             var detail = MonitorFailureReason(ex);
             var count = attempts > 0 ? $"（共尝试 {attempts} 次）" : "";
@@ -310,13 +335,16 @@ public sealed partial class Engine : IDisposable
             var disk = _store.Read();
             if (_run is not null) return "已有任务在运行。";
             if (disk.Recovery is null) return "当前没有待核验的恢复记录。";
-            if (automatic && (_cityBrowserOpen || disk.Settings.Mode != RunMode.Automatic || !Approved(disk))) return "自动优选已暂停。";
+            if (automatic && (!Session.CanPoll(_observedRevision) || _cityBrowserOpen ||
+                disk.Settings.Mode != RunMode.Automatic || !Approved(disk))) return "自动优选已暂停。";
             journal = disk.Recovery;
             if (!_capability.CanSwitch || _capability.Version != journal.Version)
                 return "当前 Mullvad 版本或设置与恢复核验要求不符。";
             _run = check = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             _checkingRecovery = true;
         }
+        bool Interrupted() => automatic && !Session.CanPoll(_observedRevision);
+        const string deferred = "Windows 会话已变化，保留恢复记录，等待重新核验。";
         check.CancelAfter(TimeSpan.FromSeconds(45));
         _message = "正在通过当前隧道核验原位置、保护和出口…";
         Publish();
@@ -324,7 +352,9 @@ public sealed partial class Engine : IDisposable
         {
             var status = await _vpn.VerifyRestoredReadOnlyAsync(journal.Original, check.Token).ConfigureAwait(false);
             check.Token.ThrowIfCancellationRequested();
+            if (Interrupted()) return _message = deferred;
             await ConfirmCurrentTunnelAsync(status, check.Token).ConfigureAwait(false);
+            if (Interrupted()) return _message = deferred;
             check.Token.ThrowIfCancellationRequested();
             var success = $"已通过当前隧道核验原位置、保护和出口 {status.Hostname}，已清除待恢复标记。";
             _store.Update(s => s.Recovery != journal ? throw new InvalidOperationException() : s with
@@ -338,6 +368,7 @@ public sealed partial class Engine : IDisposable
         }
         catch (Exception ex)
         {
+            if (Interrupted()) return _message = deferred;
             var reason = ex switch
             {
                 RecoveryVerificationException => ex.Message,
@@ -370,6 +401,7 @@ public sealed partial class Engine : IDisposable
         {
             disk = _store.Read();
             if (_run is not null) return "已有优选任务在运行。";
+            if (automatic && !Session.CanPoll(_observedRevision)) return "正在等待 Windows 会话和连接状态确认。";
             if (automatic && _pendingGlobal != null) return "正在等待手动优选确认。";
             if (request != null)
             {

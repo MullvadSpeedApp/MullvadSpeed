@@ -62,6 +62,7 @@ internal sealed class MullvadCommandException : IOException
 {
     internal const int TimeoutSeconds = 7;
     internal bool TimedOut { get; }
+    internal bool DllInitializationFailed { get; private init; }
 
     private MullvadCommandException(string description, bool timedOut = false) : base(description) => TimedOut = timedOut;
 
@@ -73,11 +74,13 @@ internal sealed class MullvadCommandException : IOException
     internal static MullvadCommandException Exit(int code, string stderr)
     {
         bool Has(string text) => stderr.Contains(text, StringComparison.OrdinalIgnoreCase);
-        bool timeout = Has("timed out") || Has("deadline has elapsed") || Has("deadline exceeded");
+        bool dllFailure = code == unchecked((int)0xC0000142);
+        bool timeout = !dllFailure && (Has("timed out") || Has("deadline has elapsed") || Has("deadline exceeded"));
         var category = timeout ? "后台响应超时" :
             Has("access is denied") || Has("permission denied") ? "访问被拒绝" :
             Has("management interface") || Has("RPC") || Has("connect to daemon") ? "后台通信失败" : "命令失败";
-        return new($"本机 Mullvad CLI {category}（退出码 {code}）", timeout);
+        return new($"本机 Mullvad CLI {category}（退出码 {code}）", timeout)
+            { DllInitializationFailed = dllFailure };
     }
 }
 
@@ -923,6 +926,7 @@ public sealed class MullvadCli : IMullvad
         start.Environment.Remove("MULLVAD_RPC_SOCKET_PATH");
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
+        MonitorSession.CheckBeforeLaunch();
         using var process = Process.Start(start) ?? throw MullvadCommandException.LaunchFailed();
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();

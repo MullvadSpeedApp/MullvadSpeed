@@ -55,6 +55,7 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         using var engine = CreateEngine(data);
+        using var sessionWindow = new SessionWindow(engine.Session);
         using var tray = new TrayApp(engine, hidden);
         using var alive = new CancellationTokenSource();
         // Invoke on the UI thread after a second launch from the Start menu.

@@ -20,6 +20,7 @@ internal static partial class Program
         await CheckCitySwitchesAsync();
         await CheckCityProbesAsync();
         await CheckTransferRisksAsync();
+        await CheckSessionAsync();
         await CheckPinAndPingAsync();
         await RunScenarioAsync("remember the selected mode and interval across restarts", async f =>
         {
@@ -1087,17 +1088,26 @@ internal static partial class Program
         public TaskCompletionSource<bool>? SwitchBarrier;
         public IReadOnlyList<Relay> ListedRelays = new[] { Original, RelayB, RelayC };
         public TaskCompletionSource<bool> EnteredSwitch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task<Compatibility> DetectAsync(CancellationToken ct) => Task.FromResult(new Compatibility(Version, "fixture", Version == "2026.5", "fixture")
+        public int Detections;
+        public Action? OnReadOnlyCheck;
+        public Task<Compatibility> DetectAsync(CancellationToken ct)
+        {
+            Detections++;
+            return DetectFixture();
+        }
+        private Task<Compatibility> DetectFixture() => Task.FromResult(new Compatibility(Version, "fixture", Version == "2026.5", "fixture")
         {
             Cities = ListedRelays.GroupBy(r => (r.CountryCode, r.CityCode)).Select(g =>
                 new RelayCity(g.Key.CountryCode, g.Key.CityCode, g.First().Country, g.First().City, 0, 0, g.Count())
                 { Relays = g.OrderBy(r => r.Hostname).ToArray() }).ToArray()
         });
         public int StatusReads;
+        public Task<VpnStatus>? DelayedStatus;
         public Queue<Exception> StatusFailures { get; } = new();
         public Task<VpnStatus> StatusAsync(CancellationToken ct)
         {
             StatusReads++;
+            if (DelayedStatus is { } pending) return pending;
             if (StatusFailures.TryDequeue(out var failure)) return Task.FromException<VpnStatus>(failure);
             return Task.FromResult(new VpnStatus("connected", Host, "", "", "WireGuard", "Mullvad")
                 { ObfuscationStatusKnown = true });
@@ -1148,6 +1158,7 @@ internal static partial class Program
         {
             Check(!_permit.Allowed, "read-only verification has no permission to mutate");
             ReadOnlyChecks++;
+            OnReadOnlyCheck?.Invoke();
             if (_choice != snapshot.Location || RecoveryFailure != null || !ExitOk)
                 throw new RecoveryVerificationException(RecoveryFailure ?? "模拟出口核验失败。");
             return VerifiedStatusAsync(snapshot, ct);

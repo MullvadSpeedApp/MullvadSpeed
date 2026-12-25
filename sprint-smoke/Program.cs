@@ -93,7 +93,7 @@ internal static class Program
         var root=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..",".."));
         if (Path.GetFileName(root)!="sprint-smoke") throw new InvalidOperationException("Folder mismatch");
         var version=typeof(TrayApp).Assembly.GetName().Version;
-        Require(version?.ToString()=="1.4.0.0","unexpected helper version");
+        Require(version?.ToString()=="1.4.1.0","unexpected helper version");
         Console.WriteLine($"Offline UI {version}. Fake VPN and synthetic speeds only. No physical network access.");
         // Use the same persistent message loop as the tray. DoEvents alone can uninstall
         // the UI synchronization context between the fake transfer and its continuation.
@@ -105,12 +105,37 @@ internal static class Program
             try
             {
                 Require(SynchronizationContext.Current is WindowsFormsSynchronizationContext, "missing UI dispatcher");
+                CheckSessionMessages();
                 foreach(var size in new[]{new Size(1100,760),new Size(880,640)}) CheckSize(root,size);
             }
             finally { Application.ExitThread(); }
         }));
         Application.Run();
     }
+    private static void CheckSessionMessages()
+    {
+        // Exercise only our own invisible window. Never send a system broadcast.
+        var session = new MonitorSession();
+        var type = typeof(TrayApp).Assembly.GetType("MullvadSpeed.App.SessionWindow", true)!;
+        using var sink = (IDisposable)Activator.CreateInstance(type, Flags, null, new object[] { session }, null)!;
+        IntPtr handle = ((NativeWindow)sink).Handle;
+        var dispatch = type.GetMethod("WndProc", Flags)!;
+        var revision = typeof(MonitorSession).GetProperty("Revision", Flags)!;
+        int Revision() => (int)revision.GetValue(session)!;
+        IntPtr Dispatch(int id, int value)
+        {
+            object[] args = { Message.Create(handle, id, (IntPtr)value, IntPtr.Zero) };
+            dispatch.Invoke(sink, args);
+            return ((Message)args[0]).Result;
+        }
+        Require(handle != IntPtr.Zero && Dispatch(0x11, 0) == (IntPtr)1 && Revision() == 1, "shutdown query");
+        Require(Dispatch(0x16, 0) == IntPtr.Zero && Revision() == 2, "canceled shutdown");
+        Dispatch(0x11, 0);
+        Dispatch(0x16, 1);
+        Require(Revision() == 3, "confirmed shutdown stays paused");
+        Console.WriteLine("PASS hidden tray handles shutdown query, cancellation and confirmation");
+    }
+
     private static void CheckSize(string root, Size size)
     {
         var output=Directory.CreateDirectory(Path.Combine(root,"shots")).FullName;

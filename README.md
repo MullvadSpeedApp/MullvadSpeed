@@ -15,6 +15,8 @@ The initial mode is **Monitor**. Opening the window, browsing cities and pinning
 
 The switching adapter targets the Mullvad **2026.5** CLI and daemon. It checks compatibility and the current policy before it permits changes. Unsupported versions and incompatible configurations block switching. This companion does not replace the VPN client.
 
+During shutdown, restart or sign-out, the assistant pauses polling and discards interrupted status checks. If Windows cancels the request, the first fresh check only restores monitoring. CLI errors during normal use still raise alerts.
+
 ## Choose what matters
 
 | Preset | Download | Stability | Upload | Ping |
