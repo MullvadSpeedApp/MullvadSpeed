@@ -1,9 +1,12 @@
+import './check-design.mjs'
+import verify from '../sprint-smoke/Design.cjs'
 import { build } from "esbuild"
 import { writeFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 process.chdir(fileURLToPath(new URL(".", import.meta.url)))
 const result = await build({
+  absWorkingDir: process.cwd(),
   entryPoints: ["Main.jsx"], bundle: true, minify: true, write: false, metafile: true,
   outdir: "dist", platform: "browser", target: "edge110", jsx: "automatic",
   legalComments: "inline", loader: { ".svg": "dataurl", ".bin": "dataurl" },
@@ -24,7 +27,10 @@ for (const name of packages) {
   if (!files.length) throw Error("Missing license for " + name)
   licenses.push(name + " " + info.version, ...files.map(file => text(folder + file)))
 }
+const html = Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MullvadSpeed</title><style>' + style + '</style><body><div id="root"></div><script>' + script + '</script></body></html>')
+// Validate these exact bytes before replacing the WebView assets used by the native build.
+await verify(html)
 mkdirSync("dist", {recursive:true})
 writeFileSync("dist/Web.NOTICE.txt", licenses.join("\n\n"))
-writeFileSync("dist/index.html", '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MullvadSpeed</title><style>' + style + '</style><body><div id="root"></div><script>' + script + '</script></body></html>')
+writeFileSync("dist/index.html", html)
 console.log("Offline UI built", script.length, style.length, packages)

@@ -10,6 +10,8 @@ namespace MullvadSpeed.App;
 public sealed partial class TrayApp : ApplicationContext
 {
     private const string BenchmarkAction = "一键测速并优选";
+    private const string SweepAction = "全量测速";
+    private const string CountrySweepAction = "只测该地区并优选";
     private const string VerifyRecoveryAction = "只读核验恢复记录";
     private const string RestoreAction = "授权恢复原节点";
     private static readonly Color Paper = Theme.Base;
@@ -23,17 +25,19 @@ public sealed partial class TrayApp : ApplicationContext
     private CityPanel cityPanel = null!;
 
     private readonly Engine engine;
-    private readonly Form window;
+    private readonly DashboardWindow window;
     private readonly Icon icon;
     private readonly Icon trayIcon;
     private readonly NotifyIcon tray;
     private readonly ContextMenuStrip trayMenu = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 1500 };
     private readonly Button run = Command(BenchmarkAction, primary: true);
+    private readonly Button sweep = Command(SweepAction);
     private readonly Button verifyRecovery = Command(VerifyRecoveryAction, primary: true);
     private readonly Button restore = Command(RestoreAction);
     private readonly Button cancel = Command("停止测速");
     private readonly ToolStripMenuItem trayRun = new(BenchmarkAction);
+    private readonly ToolStripMenuItem traySweep = new(SweepAction);
     private readonly ToolStripMenuItem trayVerifyRecovery = new(VerifyRecoveryAction);
     private readonly ToolStripMenuItem trayRestore = new(RestoreAction);
     private readonly ToolStripMenuItem trayStop = new("停止测速");
@@ -44,6 +48,12 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly SpeedPlot plot = new();
     private readonly ComboBox historyNode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190, AccessibleName = "历史节点" };
     private readonly ComboBox mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 212 };
+    private static readonly (string Name, int Download, int Stability, int Upload, int Ping)[] Strategies =
+    {
+        ("下载优先", 75, 20, 5, 0), ("只看下载", 100, 0, 0, 0), ("最低 Ping", 0, 0, 0, 100),
+        ("综合均衡", 55, 20, 5, 20), ("日常均衡", 50, 35, 15, 0), ("稳定优先", 35, 60, 5, 0),
+        ("上传优先", 30, 20, 50, 0), ("双向传输", 40, 20, 40, 0)
+    };
     private readonly NumericUpDown interval = Number(1, 48);
     private readonly NumericUpDown improvement = Number(5, 200);
     private readonly NumericUpDown cooldown = Number(15, 720);
@@ -54,10 +64,14 @@ public sealed partial class TrayApp : ApplicationContext
     private readonly ComboBox strategy = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 166 };
     private readonly Button clearPin = Command("解除固定");
     private readonly Label pinnedHost = TextLabel();
-    private bool assigningWeights;
     private readonly NumericUpDown stabilityWeight = Number(0, 100);
     private readonly NumericUpDown uploadWeight = Number(0, 100);
-    private readonly Button save = Command("保存设置", primary: true);
+    private readonly System.Windows.Forms.Timer parameterTimer = new() { Interval = 650 };
+    private readonly Button retryParameters = Command("重试");
+    private Preferences? parameterDraft;
+    private string parameterFailure = "";
+    private string nativeValidation = "";
+    private bool fillingNumbers;
     private readonly Label settingsMessage = TextLabel();
     private readonly Label savedMode = TextLabel();
     private IReadOnlyList<RankRow> previousRanks = Array.Empty<RankRow>();
@@ -72,12 +86,15 @@ public sealed partial class TrayApp : ApplicationContext
     private bool exiting;
     private bool closing;
 
-    public TrayApp(Engine engine, bool startHidden = false)
+    public TrayApp(Engine engine, bool startHidden = false, string? dataDirectory = null)
     {
         this.engine = engine;
+        _appearanceFile = dataDirectory == null ? null : Path.Combine(dataDirectory, "appearance.txt");
+        _appearance = ReadAppearance(_appearanceFile);
+        _appsDark = ResolveTheme();
         icon = Theme.LoadIcon(SystemInformation.IconSize.Width);
         trayIcon = Theme.LoadIcon(SystemInformation.SmallIconSize.Width);
-        window = new Form
+        window = new DashboardWindow
         {
             Text = "Mullvad 节点优选助手",
             Icon = icon,
@@ -86,7 +103,7 @@ public sealed partial class TrayApp : ApplicationContext
             MinimumSize = new Size(510, 430),
             Font = new Font("Microsoft YaHei UI", 10F),
             ForeColor = Ink,
-            BackColor = Color.FromArgb(240, 246, 255),
+            BackColor = WindowBackground,
             AutoScaleDimensions = new SizeF(96, 96),
             AutoScaleMode = AutoScaleMode.Dpi
         };
@@ -107,11 +124,10 @@ public sealed partial class TrayApp : ApplicationContext
             window.Hide();
             window.WindowState = FormWindowState.Normal;
         };
-        window.HandleCreated += (_, _) =>
+        window.HandleCreated += (_, _) => ApplyCaptionTheme();
+        window.SettingsChanged += () =>
         {
-            int dark = _webUnavailable ? 1 : 0;
-            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                _ = DwmSetWindowAttribute(window.Handle, 20, ref dark, sizeof(int));
+            if (RefreshAppTheme() && _webReady) PublishGlass(engine.View);
         };
         _native = BuildWindow();
         window.Controls.Add(_native);
@@ -121,45 +137,42 @@ public sealed partial class TrayApp : ApplicationContext
             FitWindow(true);
         };
         window.DpiChanged += (_, _) => window.BeginInvoke((Action)(() => FitWindow(false)));
-        window.VisibleChanged += (_, _) => { if (!window.Visible) CloseGlass(); };
+        window.VisibleChanged += (_, _) =>
+        {
+            if (window.Visible) return;
+            if (parameterTimer.Enabled) FlushParameters();
+            CloseGlass();
+        };
 
         trayMenu.Items.Add("打开仪表盘", null, (_, _) => ShowWindow());
-        trayMenu.Items.AddRange(new ToolStripItem[] { trayRun, trayVerifyRecovery, trayRestore, trayStop, trayMonitor, new ToolStripSeparator(), trayExit });
+        trayMenu.Items.AddRange(new ToolStripItem[] { trayRun, traySweep, trayVerifyRecovery, trayRestore, trayStop, trayMonitor, new ToolStripSeparator(), trayExit });
         tray = new NotifyIcon { Icon = trayIcon, Text = "Mullvad 节点优选助手", ContextMenuStrip = trayMenu, Visible = true };
         tray.MouseClick += (_, args) =>
         {
             if (args.Button == MouseButtons.Left) ShowWindow();
         };
         trayRun.Click += async (_, _) => await RunAsync(recovery: false);
+        traySweep.Click += async (_, _) => await RunSweepAsync();
         trayVerifyRecovery.Click += async (_, _) => await VerifyRecoveryAsync();
         trayRestore.Click += async (_, _) => await RunAsync(recovery: true);
         trayStop.Click += (_, _) => engine.Cancel();
         trayMonitor.Click += (_, _) => EnterMonitorMode();
         trayExit.Click += (_, _) => RequestExit();
         run.Click += async (_, _) => await RunAsync(recovery: false);
+        sweep.Click += async (_, _) => await RunSweepAsync();
         verifyRecovery.Click += async (_, _) => await VerifyRecoveryAsync();
         restore.Click += async (_, _) => await RunAsync(recovery: true);
         cancel.Click += (_, _) => engine.Cancel();
-        save.Click += (_, _) => SavePreferences();
         clearPin.Click += (_, _) =>
         {
             var error = engine.SetPinnedRelay(null);
             settingsMessage.Text = error.Length == 0 ? "已解除固定，恢复原优选策略。" : error;
             Render();
         };
-        strategy.SelectionChangeCommitted += (_, _) =>
-        {
-            switch (strategy.SelectedIndex)
-            {
-                case 0: SetWeights(75, 20, 5, 0); break;
-                case 1: SetWeights(100, 0, 0, 0); break;
-                case 2: SetWeights(0, 0, 0, 100); break;
-                case 3: SetWeights(55, 20, 5, 20); break;
-            }
-        };
-        foreach (var input in new[] { downloadWeight, stabilityWeight, uploadWeight, pingWeight })
-            input.ValueChanged += (_, _) => { if (!assigningWeights) strategy.SelectedIndex = 4; };
+        parameterTimer.Tick += (_, _) => FlushParameters();
+        retryParameters.Click += (_, _) => FlushParameters();
         mode.SelectionChangeCommitted += (_, _) => CommitMode((RunMode)mode.SelectedIndex);
+        strategy.SelectionChangeCommitted += (_, _) => ApplyStrategy();
         ranking.CurrentCellChanged += (_, _) =>
         {
             if (!updatingRanks && ranking.CurrentRow?.Tag is string selected && historyNode.Items.Contains(selected))
@@ -172,8 +185,16 @@ public sealed partial class TrayApp : ApplicationContext
         };
 
         PopulatePreferences(engine.View.Settings);
+        foreach (var number in new[] { interval, improvement, cooldown, budget, candidates,
+            downloadWeight, stabilityWeight, uploadWeight, pingWeight })
+            number.TextChanged += (_, _) => NativeParameterChanged();
         nav.SelectPage(0);
-        timer.Tick += (_, _) => Render();
+        timer.Tick += (_, _) =>
+        {
+            // Also catch settings changes made without a shell broadcast.
+            if (window.Visible) RefreshAppTheme();
+            Render();
+        };
         timer.Start();
         if (!startHidden)
             ShowWindow();
@@ -186,7 +207,7 @@ public sealed partial class TrayApp : ApplicationContext
     {
         var root = new Panel { Dock = DockStyle.Fill, BackColor = Paper };
         var content = new Panel { Dock = DockStyle.Fill };
-        overview = new OverviewPanel(run, verifyRecovery, restore, cancel, () => nav.SelectPage(2));
+        overview = new OverviewPanel(run, verifyRecovery, restore, cancel);
         cityPanel = new CityPanel(engine, () => nav.SelectPage(0), AuthorizeCityMode,
             (request, acceptRisk) => ExecuteRequestAsync(() => engine.SwitchConfirmedAsync(request, acceptRisk), "手动切换"),
             (request, acceptRisk) => ExecuteRequestAsync(() => engine.RunCityProbeAsync(request, acceptRisk), "城市测速"));
@@ -237,7 +258,10 @@ public sealed partial class TrayApp : ApplicationContext
         var chartOptions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = new Padding(0, 17, 0, 10) };
         var caption = TextLabel("下载历史（Mb/s）", 12F, true);
         caption.Margin = new Padding(0, 0, 10, 0);
-        chartOptions.Controls.AddRange(new Control[] { caption, historyNode });
+        sweep.Margin = new Padding(18, 0, 0, 0);
+        sweep.AccessibleDescription = "先快测全球节点，再深测平均下载速度前 10 名。需另行确认本轮流量上限和中断风险。";
+        traySweep.ToolTipText = sweep.AccessibleDescription;
+        chartOptions.Controls.AddRange(new Control[] { caption, historyNode, sweep });
         page.Controls.Add(chartOptions, 0, 1);
         foreach (int index in new[] { 3, 4, 5 })
             ranking.Columns[index].ToolTipText = "单位为 Mb/s";
@@ -248,8 +272,9 @@ public sealed partial class TrayApp : ApplicationContext
     private Control Settings()
     {
         mode.Items.AddRange(Enum.GetValues<RunMode>().Select(value => value.DisplayName()).ToArray());
-        strategy.Items.AddRange(new object[] { "下载优先", "只看下载", "最低 Ping", "综合均衡", "自定义权重" });
-        foreach(var combo in new[]{ mode, historyNode, strategy })
+        strategy.Items.AddRange(Strategies.Select(preset => preset.Name).ToArray());
+        strategy.Items.Add("自定义权重");
+        foreach(var combo in new[]{ mode, strategy, historyNode })
         {
             combo.FlatStyle = FlatStyle.Flat;
             combo.BackColor = Theme.Hover;
@@ -260,10 +285,12 @@ public sealed partial class TrayApp : ApplicationContext
             {
                 if (e.Index < 0 || e.Index >= combo.Items.Count) return;
                 var selected = e.State.HasFlag(DrawItemState.Selected) && !e.State.HasFlag(DrawItemState.ComboBoxEdit);
-                using var brush = new SolidBrush(selected ? Color.FromArgb(23, 71, 77) : Theme.Hover);
+                var highlight = combo == historyNode ? Color.FromArgb(23, 71, 77) : Color.FromArgb(70, 74, 80);
+                using var brush = new SolidBrush(selected ? highlight : Theme.Hover);
                 e.Graphics.FillRectangle(brush, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, combo.Items[e.Index].ToString(), combo.Font, Rectangle.Inflate(e.Bounds,-3,0),
-                    selected ? Theme.Mint : Theme.White, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                    selected && combo == historyNode ? Theme.Mint : Theme.White,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
                 e.DrawFocusRectangle();
             };
         }
@@ -311,14 +338,13 @@ public sealed partial class TrayApp : ApplicationContext
         pingHint.ForeColor = Muted;
         pingHint.Margin = new Padding(0,12,0,0);
         Add(controls,pingHint);
-        save.Size = new Size(150,44);
-        save.Margin = new Padding(0,12,0,4);
-        Add(controls,save);
         settingsMessage.Margin = new Padding(0,8,0,0);
         settingsMessage.ForeColor = Muted;
-        settingsMessage.Text = "工作模式选定后自动保存。修改其他参数后，请点击「保存设置」。";
+        settingsMessage.Text = "";
         controls.SizeChanged += (_, _) => settingsMessage.MaximumSize = new Size(Math.Max(320,controls.Width-12),0);
         Add(controls,settingsMessage);
+        retryParameters.Visible = false;
+        Add(controls,retryParameters);
         page.Controls.Add(controls);
         return page;
     }
@@ -349,11 +375,13 @@ public sealed partial class TrayApp : ApplicationContext
         bool canMutate = view.Compatible && view.Settings.Mode != RunMode.Monitor && view.Settings.Approval;
         bool showRecovery = view.RecoveryPending || verifyingRecovery;
         bool browsing = cityPanel.Visible || _webCity != null;
-        trayRun.Available = !showRecovery && !browsing && !view.Busy;
+        trayRun.Available = canMutate && idle && !showRecovery && !browsing;
+        sweep.Visible = canMutate && !showRecovery;
+        sweep.Enabled = traySweep.Enabled = traySweep.Available = trayRun.Available;
         trayStop.Available = view.Busy && !verifyingRecovery;
         trayMonitor.Available = view.Settings.Mode != RunMode.Monitor;
-        trayVerifyRecovery.Available = showRecovery;
-        trayRestore.Available = view.RecoveryPending && canMutate;
+        trayVerifyRecovery.Available = view.RecoveryPending && idle;
+        trayRestore.Available = view.RecoveryPending && canMutate && idle && !browsing;
         if (_web == null)
         {
             overview.Display(view, latestTask, verifyingRecovery, exiting);
@@ -366,7 +394,7 @@ public sealed partial class TrayApp : ApplicationContext
         verifyRecovery.Enabled = trayVerifyRecovery.Enabled = view.RecoveryPending && idle;
         restore.Enabled = trayRestore.Enabled = canMutate && idle && !browsing;
         cancel.Enabled = trayStop.Enabled = view.Busy && !verifyingRecovery && !exiting;
-        save.Enabled = !view.Busy && !runningRequest && !exiting;
+        retryParameters.Enabled = idle;
         trayMonitor.Enabled = view.Settings.Mode != RunMode.Monitor && !exiting;
         trayExit.Enabled = !exiting;
         var tip = $"Mullvad 优选 · {connection} · {activeMode}";
@@ -430,6 +458,158 @@ public sealed partial class TrayApp : ApplicationContext
             runningRequest = false;
             if (!closing) Render();
         }
+    }
+
+    private static RelayCity? SweepCountry(Dashboard view, string code) =>
+        code.Length == 2 && code.All(c => c is >= 'a' and <= 'z')
+            ? view.Cities.FirstOrDefault(c => CountryGroups.For(c.CountryCode) == code && c.Count > 0) : null;
+
+    private async Task RunSweepAsync(OfflineSurface? source = null, string countryCode = "")
+    {
+        var initial = engine.View;
+        bool regional = countryCode.Length != 0;
+        string action = regional ? "地区测速" : SweepAction;
+        bool Ready(Dashboard v) => !closing && !exiting && !v.Busy && !v.RecoveryPending && v.Compatible &&
+            v.Settings.Mode is RunMode.Manual or RunMode.Automatic && v.Settings.Approval &&
+            v.Settings == initial.Settings && _webCity == null && !cityPanel.Visible &&
+            (!regional || SweepCountry(v, countryCode) != null) &&
+#if EXTENDED
+            v.Settings.PinnedHostname.Length == 0 &&
+#endif
+            (source == null || (source == _web && _webReady));
+        bool Editing() => parameterDraft != null || parameterFailure.Length != 0 || nativeValidation.Length != 0;
+        if (runningRequest || (source == null && _webCommand) || !Ready(initial)) return;
+        ShowWindow();
+        if (Editing())
+        {
+            string message = $"请先完成设置并等待参数保存，再开始{action}。";
+            if (_webReady) Toast(message);
+            else MessageBox.Show(window, message, action, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        GlobalProbeRequest? pending = null;
+        runningRequest = true;
+        try
+        {
+            Render();
+            var (request, reason) = regional
+                ? await engine.PrepareCountrySweepAsync(countryCode)
+                : await engine.PrepareFullSweepAsync();
+            pending = request;
+            if (!window.Visible || !Ready(engine.View) || Editing()) return;
+            if (request is not { FullSweep: true, RelayCount: > 0, MaximumMiB: > 0, QuickMiBPerRelay: > 0, DeepMiBPerRelay: > 0 }
+                || request.CountryCode != countryCode || request.DeepLimit != Math.Min(10, request.RelayCount))
+            {
+                MessageBox.Show(window, string.IsNullOrWhiteSpace(reason) ? "未能确认节点清单和本轮流量上限。" : reason,
+                    action, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using var dialog = BuildSweepConfirmation(request);
+            if (dialog.ShowDialog(window) != DialogResult.OK || !window.Visible || !Ready(engine.View) || Editing()) return;
+            if (_web == null) nav.SelectPage(0);
+            await ExecuteRequestAsync(() => engine.RunGlobalProbeAsync(request,
+                acceptRisk: request.ActivityWarning.Length != 0, approveSweepBudget: true), action);
+        }
+        catch (Exception ex)
+        {
+            if (!closing && !exiting && window.Visible)
+                MessageBox.Show(window, $"无法完成{action}（{ex.GetType().Name}）。", action,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (pending != null) engine.CancelGlobalProbe(pending);
+            runningRequest = false;
+            if (!closing) Render();
+        }
+    }
+
+    private Form BuildSweepConfirmation(GlobalProbeRequest request)
+    {
+        bool regional = request.CountryCode.Length != 0;
+        string scope = regional
+            ? Places.Country(SweepCountry(engine.View, request.CountryCode) ?? throw new InvalidOperationException())
+            : "全球";
+        bool outside = regional && !request.SourceInScope;
+        bool dark = _appsDark == true;
+        var textColor = dark ? Ink : Color.FromArgb(25, 28, 31);
+        var secondary = dark ? Color.FromArgb(186, 190, 195) : Color.FromArgb(76, 81, 87);
+        var warning = dark ? Theme.Amber : Color.FromArgb(137, 73, 9);
+        var dialog = new Form
+        {
+            Text = regional ? $"{scope} · {CountrySweepAction}" : SweepAction,
+            BackColor = WindowBackground, ForeColor = textColor, ShowIcon = false, ShowInTaskbar = false,
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, AutoScaleDimensions = new SizeF(96, 96),
+            AutoScaleMode = AutoScaleMode.Dpi, AutoScroll = true, ClientSize = new Size(596, 536)
+        };
+        dialog.SuspendLayout();
+        void LineAt(string text, int y, int height, Color color, float size = 10, bool bold = false)
+        {
+            var label = TextLabel(text, size, bold);
+            label.AutoSize = false;
+            label.TextAlign = ContentAlignment.MiddleLeft;
+            label.ForeColor = color;
+            label.SetBounds(26, y, 544, height);
+            dialog.Controls.Add(label);
+        }
+        string cap = $"{request.MaximumMiB:N0} MiB（约 {request.MaximumMiB / 1024m:0.###} GiB）";
+        LineAt($"{scope}快测，再深测前 {request.DeepLimit} 名", 14, 42, textColor, 15, true);
+        LineAt("当前出口    " + request.SourceNode + (outside ? "    ·    区外原节点只核验，不测速、不参选" : ""), 56, 26, secondary);
+        string range = regional ? $"仅在{scope}快测" : "先快测";
+        string inclusion = outside ? "" : "（含当前节点）";
+        LineAt($"{range}全部 {request.RelayCount} 个节点{inclusion}，按本轮快测平均下载速度排名。有效节点不足 {request.DeepLimit} 个时，深测全部有效节点。",
+            88, 52, textColor);
+        LineAt(outside ? "仅按本轮深测综合分选择区内最高分节点，不设最低提升门槛。" :
+            "仅按本轮深测综合分选择最高分节点，同分优先原节点，不设最低提升门槛。",
+            142, 48, textColor);
+        LineAt("本轮流量上限    " + cap, 196, 34, textColor, 12, true);
+        LineAt($"快测 {request.RelayCount} × {request.QuickMiBPerRelay} MiB    ＋    深测最多 {request.DeepLimit} × {request.DeepMiBPerRelay} MiB",
+            230, 30, textColor);
+        LineAt($"6 小时常规预算剩余 {Math.Max(0, request.AvailableMiB):N0} MiB。本轮可超出常规预算，实际测速流量仍计入总量和 6 小时滚动窗口，不更改长期设置。上限只计测速数据，协议开销另计。",
+            264, 74, secondary);
+        LineAt(request.ActivityWarning + (regional ? "地区测速" : SweepAction) +
+            "可能耗时数小时。逐个切换节点可能多次中断 SSH 和下载，其他传输也会影响结果。",
+            342, 72, warning);
+        var consent = new CheckBox
+        {
+            Text = "仅本轮允许最多使用 " + cap + " 测速流量", ForeColor = textColor,
+            Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold), AutoSize = false, Checked = false
+        };
+        consent.SetBounds(26, 416, 544, 44);
+        var decline = Command("取消");
+        decline.DialogResult = DialogResult.Cancel;
+        decline.SetBounds(26, 470, 132, 42);
+        var start = Command(regional ? CountrySweepAction : "开始全量测速", true);
+        start.SetBounds(392, 470, 178, 42);
+        start.Enabled = false;
+        consent.CheckedChanged += (_, _) => start.Enabled = consent.Checked;
+        // Only a click with this round's explicit consent may return OK.
+        start.Click += (_, _) => { if (consent.Checked) dialog.DialogResult = DialogResult.OK; };
+        dialog.Controls.AddRange(new Control[] { consent, decline, start });
+        dialog.CancelButton = decline;
+        dialog.ActiveControl = decline;
+        dialog.Load += (_, _) =>
+        {
+            // Measure after DPI scaling. Push subsequent rows down when a long country name
+            // or activity warning wraps, and scroll within small work areas.
+            int extra = 0;
+            foreach (var control in dialog.Controls.Cast<Control>().OrderBy(c => c.Top))
+            {
+                control.Top += extra;
+                if (control is not Label label) continue;
+                var text = TextRenderer.MeasureText(label.Text, label.Font, new Size(label.Width, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                int growth = Math.Max(0, text.Height + 2 - label.Height);
+                label.Height += growth;
+                extra += growth;
+            }
+            dialog.Height += extra;
+            dialog.MaximumSize = Screen.FromControl(dialog).WorkingArea.Size;
+        };
+        dialog.ResumeLayout(false);
+        return dialog;
     }
 
     private Form BuildGlobalConfirmation(GlobalProbeRequest request)
@@ -532,101 +712,149 @@ public sealed partial class TrayApp : ApplicationContext
             return;
         }
         // A mode change must be durable even when numeric edits are still incomplete.
-        ApplyPreferences(previous with { Mode = selected, Approval = selected != RunMode.Monitor }, modeOnly: true);
-    }
-
-    private void SavePreferences()
-    {
-        // Some keyboard or accessibility paths can change the selection without a commit event.
-        var selected = (RunMode)mode.SelectedIndex;
-        if (selected != engine.View.Settings.Mode)
-        {
-            CommitMode(selected);
-            if (selected != engine.View.Settings.Mode) return;
-        }
-        var previous = engine.View.Settings;
-        if (downloadWeight.Value + stabilityWeight.Value + uploadWeight.Value + pingWeight.Value != 100 ||
-            downloadWeight.Value + pingWeight.Value == 0)
-        {
-            settingsMessage.Text = "四项合计须为 100%，下载或 Ping 至少一项须大于 0。";
-            return;
-        }
-        if (!ConfirmMode(previous.Mode, previous)) return;
-        var settings = previous with
-        {
-            Approval = previous.Mode != RunMode.Monitor,
-            IntervalHours = (int)interval.Value,
-            ImprovementPercent = (int)improvement.Value,
-            CooldownMinutes = (int)cooldown.Value,
-            BudgetMiB = (int)budget.Value,
-            MaxCandidates = (int)candidates.Value,
-            DownloadWeight = (double)downloadWeight.Value,
-            StabilityWeight = (double)stabilityWeight.Value,
-            UploadWeight = (double)uploadWeight.Value,
-            PingWeight = (double)pingWeight.Value
-        };
-        ApplyPreferences(settings);
+        ApplyMode(engine.View.Settings with { Mode = selected, Approval = selected != RunMode.Monitor });
     }
 
     private void EnterMonitorMode() => CommitMode(RunMode.Monitor);
 
-    private void ApplyPreferences(Preferences settings, bool modeOnly = false)
+    private void ApplyMode(Preferences settings)
     {
         string outcome;
-        try
-        {
-            outcome = engine.Configure(settings);
-        }
-        catch (Exception ex)
-        {
-            outcome = $"无法保存设置（{ex.GetType().Name}）。";
-        }
+        try { outcome = engine.Configure(settings); }
+        catch (Exception ex) { outcome = $"无法保存工作模式（{ex.GetType().Name}）。"; }
         var active = engine.View.Settings;
         mode.SelectedIndex = (int)active.Mode;
         if (outcome.Length > 0)
-        {
-            settingsMessage.Text = outcome;
-            if (modeOnly)
-                MessageBox.Show(window, $"{outcome}\n当前模式为{active.Mode.DisplayName()}。", "工作模式未保存",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        else if (modeOnly) settingsMessage.Text = "工作模式已保存。修改其他参数后，请点击「保存设置」。";
-        else
-        {
-            PopulatePreferences(active);
-            settingsMessage.Text = "已保存设置。";
-        }
+            MessageBox.Show(window, $"{outcome}\n当前模式为{active.Mode.DisplayName()}。", "工作模式未保存",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
         Render();
+    }
+
+    // The debounce lives on the UI thread, independently of the web page.
+    // A partial replacement cancels the previous valid draft immediately.
+    private void StageParameters(Preferences? values, string validation = "")
+    {
+        parameterTimer.Stop();
+        parameterDraft = values;
+        nativeValidation = validation;
+        bool clearFailure = parameterFailure.Length != 0;
+        parameterFailure = settingsMessage.Text = "";
+        retryParameters.Visible = false;
+        if (values != null || validation.Length > 0) parameterTimer.Start();
+        if (clearFailure && window.Visible && _webReady) PublishGlass(engine.View);
+    }
+
+    private void FlushParameters()
+    {
+        parameterTimer.Stop();
+        if (closing) return;
+        if (parameterDraft == null)
+        {
+            settingsMessage.Text = nativeValidation;
+            return;
+        }
+        bool deferred = _webCommand || runningRequest || engine.View.Busy;
+        if (!deferred)
+        {
+            try { parameterFailure = engine.SaveParameters(parameterDraft, out deferred); }
+            catch (Exception) { parameterFailure = "参数未保存，请稍后重试。"; }
+        }
+        if (deferred)
+        {
+            if (!exiting) parameterTimer.Start();
+            return;
+        }
+        if (parameterFailure.Length == 0)
+        {
+            parameterDraft = null;
+            if (_web != null) PopulatePreferences(engine.View.Settings);
+        }
+        settingsMessage.Text = parameterFailure;
+        retryParameters.Visible = parameterFailure.Length != 0;
+        Render();
+    }
+
+    private void ApplyStrategy()
+    {
+        int index = strategy.SelectedIndex;
+        if (index < 0 || fillingNumbers || closing || exiting || _web != null || !_native.Visible) return;
+        if (index == Strategies.Length)
+        {
+            strategy.BeginInvoke((Action)(() => { if (downloadWeight.CanSelect) downloadWeight.Select(); }));
+            return;
+        }
+        var preset = Strategies[index];
+        fillingNumbers = true;
+        try { SetWeights(preset.Download, preset.Stability, preset.Upload, preset.Ping); }
+        finally { fillingNumbers = false; }
+        NativeParameterChanged();
+    }
+
+    private void NativeParameterChanged()
+    {
+        if (fillingNumbers || closing || exiting || _web != null || !_native.Visible) return;
+        int Read(NumericUpDown input, string name)
+        {
+            if (!int.TryParse(input.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int n) ||
+                n < input.Minimum || n > input.Maximum)
+                throw new FormatException($"{name}请填写 {input.Minimum}–{input.Maximum} 的整数。");
+            return n;
+        }
+        try
+        {
+            var values = engine.View.Settings with
+            {
+                IntervalHours = Read(interval, "评估间隔"),
+                CooldownMinutes = Read(cooldown, "冷却时间"),
+                ImprovementPercent = Read(improvement, "最低提升"),
+                BudgetMiB = Read(budget, "流量预算"),
+                MaxCandidates = Read(candidates, "候选上限"),
+                DownloadWeight = Read(downloadWeight, "下载权重"),
+                StabilityWeight = Read(stabilityWeight, "稳定性权重"),
+                UploadWeight = Read(uploadWeight, "上传权重"),
+                PingWeight = Read(pingWeight, "Ping 权重")
+            };
+            SelectStrategy((decimal)values.DownloadWeight, (decimal)values.StabilityWeight,
+                (decimal)values.UploadWeight, (decimal)values.PingWeight);
+            if (values.DownloadWeight + values.StabilityWeight + values.UploadWeight + values.PingWeight != 100 ||
+                values.DownloadWeight + values.PingWeight == 0)
+                StageParameters(null, "四项合计须为 100%，下载或 Ping 至少一项须大于 0。");
+            else StageParameters(values);
+        }
+        catch (FormatException ex) { StageParameters(null, ex.Message); }
     }
 
     private void PopulatePreferences(Preferences settings)
     {
-        mode.SelectedIndex = (int)settings.Mode;
-        SetNumber(interval, settings.IntervalHours);
-        SetNumber(improvement, settings.ImprovementPercent);
-        SetNumber(cooldown, settings.CooldownMinutes);
-        SetNumber(budget, settings.BudgetMiB);
-        SetNumber(candidates, settings.MaxCandidates);
-        SetWeights((decimal)settings.DownloadWeight, (decimal)settings.StabilityWeight,
-            (decimal)settings.UploadWeight, (decimal)settings.PingWeight);
+        fillingNumbers = true;
+        try
+        {
+            mode.SelectedIndex = (int)settings.Mode;
+            SetNumber(interval, settings.IntervalHours);
+            SetNumber(improvement, settings.ImprovementPercent);
+            SetNumber(cooldown, settings.CooldownMinutes);
+            SetNumber(budget, settings.BudgetMiB);
+            SetNumber(candidates, settings.MaxCandidates);
+            SetWeights((decimal)settings.DownloadWeight, (decimal)settings.StabilityWeight,
+                (decimal)settings.UploadWeight, (decimal)settings.PingWeight);
+        }
+        finally { fillingNumbers = false; }
     }
 
     private void SetWeights(decimal down, decimal stability, decimal up, decimal ping)
     {
-        assigningWeights = true;
-        try
-        {
-            SetNumber(downloadWeight, down);
-            SetNumber(stabilityWeight, stability);
-            SetNumber(uploadWeight, up);
-            SetNumber(pingWeight, ping);
-            strategy.SelectedIndex = (down, stability, up, ping) switch
-            {
-                (75, 20, 5, 0) => 0, (100, 0, 0, 0) => 1, (0, 0, 0, 100) => 2,
-                (55, 20, 5, 20) => 3, _ => 4
-            };
-        }
-        finally { assigningWeights = false; }
+        SetNumber(downloadWeight, down);
+        SetNumber(stabilityWeight, stability);
+        SetNumber(uploadWeight, up);
+        SetNumber(pingWeight, ping);
+        SelectStrategy(down, stability, up, ping);
+    }
+
+    private void SelectStrategy(decimal down, decimal stability, decimal up, decimal ping)
+    {
+        int match = Array.FindIndex(Strategies, p => p.Download == down && p.Stability == stability &&
+            p.Upload == up && p.Ping == ping);
+        strategy.SelectedIndex = match < 0 ? Strategies.Length : match;
     }
 
     private static string PingText(PingSample? sample) =>
@@ -713,6 +941,7 @@ public sealed partial class TrayApp : ApplicationContext
 
     public void ShowWindow()
     {
+        RefreshAppTheme();
         if (window.WindowState == FormWindowState.Minimized)
             window.WindowState = FormWindowState.Normal;
         window.Show();
@@ -742,7 +971,9 @@ public sealed partial class TrayApp : ApplicationContext
     {
         if (closing)
             return;
+        if (parameterTimer.Enabled) FlushParameters();
         closing = true;
+        parameterTimer.Stop();
         timer.Stop();
         tray.Visible = false;
         ExitThread();
@@ -754,6 +985,7 @@ public sealed partial class TrayApp : ApplicationContext
         {
             closing = true;
             CloseGlass();
+            parameterTimer.Dispose();
             timer.Dispose();
             tray.Visible = false;
             tray.Dispose();
@@ -790,12 +1022,22 @@ public sealed partial class TrayApp : ApplicationContext
     private static Button Command(string title, bool primary = false) => new SurfaceButton
     {
         Text = title, Primary = primary, AccessibleName = title, Size = new Size(166,42),
-        Symbol = title switch { BenchmarkAction => "\uE9D9", VerifyRecoveryAction => "\uEA18", "保存设置" => "\uE74E", "返回地球" => "\uE72B", _ => "" }
+        Symbol = title switch { BenchmarkAction => "\uE9D9", VerifyRecoveryAction => "\uEA18", "返回地球" => "\uE72B", _ => "" }
     };
 
-    private static NumericUpDown Number(int min, int max) => new()
+    // Do not let WinForms silently clamp an unfinished edit on focus loss.
+    private sealed class ParameterNumber : NumericUpDown
     {
-        Minimum = min, Maximum = max, Width = 128, ThousandsSeparator = true, BackColor = Theme.Hover,
+        protected override void ValidateEditText()
+        {
+            if (int.TryParse(Text, NumberStyles.None, CultureInfo.InvariantCulture, out int n) &&
+                n >= Minimum && n <= Maximum) base.ValidateEditText();
+        }
+    }
+
+    private static NumericUpDown Number(int min, int max) => new ParameterNumber()
+    {
+        Minimum = min, Maximum = max, Width = 128, ThousandsSeparator = false, BackColor = Theme.Hover,
         ForeColor = Theme.White, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Center
     };
     private static void SetNumber(NumericUpDown input, decimal value) => input.Value = Math.Clamp(Math.Round(value), input.Minimum, input.Maximum);

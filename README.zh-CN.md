@@ -11,7 +11,7 @@
 
 ## 先看连接，再决定是否测速
 
-首次安装默认使用**安全监控模式**。打开窗口、浏览地球、查看历史和固定节点不会改变连接。手动优选需要单独授权，全自动模式会在后台触发评估。工作模式立即保存，其他参数点「保存设置」后生效。
+首次安装默认使用**安全监控模式**。打开窗口、浏览地球、查看历史和固定节点不会改变连接。启用手动或全自动优选需要单独确认。有效参数自动保存，输入不完整或超出范围时会提示。
 
 测速会通过官方客户端依次切换出口，可能多次中断 SSH、下载和远程会话。遇到 SSH 或下载时，手动操作显示本次风险，默认取消。确认页 90 秒后失效。确认只适用于本次操作及必要的恢复。后台自动任务继续等待网络空闲，不会继承授权。
 
@@ -19,16 +19,17 @@ Windows 准备关机、重启或注销时，助手会暂停状态轮询并丢弃
 
 ## 在城市里选节点
 
-打开面板后，可旋转地球、点选浮签或搜索城市。列表以蓝色高亮选中行，绿点标出当前节点。快测和深测曲线分开显示。窄窗口会把详情移到列表下方，点击节点可跳转。最小化后释放浏览控件，加载失败时回退到原生界面。关闭 Windows 动画效果后仍可查看读数和进度。
+旋转地球，将指针移到国家或地区上查看边界，点击后可查看当地城市和节点。也可以按 Ctrl+K 搜索。当前节点旁显示圆点，快测和深测曲线分开显示。窄窗口会把详情移到列表下方。外观可跟随系统、按时间切换或固定为浅色或深色。最小化后释放浏览控件，加载失败时回退到原生界面。关闭 Windows 动画效果后仍可查看读数和进度。
 
 地球使用 WebGL 和内置陆地数据，缺少 WebGL 时使用 Canvas。数字滚动改编自 [Motion Primitives](https://github.com/ibelick/motion-primitives/tree/120f64f6ca60348e251f929e9c81f11ccbe45eda)，按钮与测速反馈使用 [Metal](https://libraries.dev/metal) 和 [Beam](https://libraries.dev/beam)。构建时第三方许可会汇总到 Web.NOTICE.txt。
 
-![模拟城市快测进度与历史曲线](docs/progress.png)
+![模拟全球快测进度](docs/progress.png)
 
 - 点城市圆点，查看节点、供应商、下载速度、Ping 和历史曲线。P10 表示较慢时段的传输水平。没有有效样本的 Ping 显示为「—」。
 - 点「固定节点」保存选择。助手会暂停自动优选和批量测速，手动只允许切到该节点。固定不会自动连接，也不会反复纠正您在官方客户端中的选择。可从当前城市或设置页解除固定，恢复原策略。
 - 「只测这个城市」会在流量预算内对符合条件的节点做双源快测。默认按平均下载速度排名，启用 Ping 后按本轮选择的策略排名。快测没有上传阶段。只给上传和 Ping 分配权重时，先按 Ping 快筛，自动优选再用双方都有上传数据的深测结果作决定。测完尝试恢复原位置，由您另选节点并确认切换。
 - 「一键测速并优选」会先深测当前出口，快测候选，再用相同来源深测入围节点。默认得分至少提升 20% 才保留新节点。恢复按原位置约束执行。原来选的是城市或国家时，恢复后服务器可能不同。
+- 「全量测速」和「只测该地区并优选」需要单独确认。按本轮快测平均下载速度选出最多 10 个节点深测，最终选择有效综合分最高的节点，不设最低提升门槛。请先核对确认页的单次流量上限。本轮可能超出常规预算，实际流量仍计入 6 小时用量，串行切换可能多次中断连接。
 
 ![模拟节点固定及测速历史](docs/pin.png)
 
@@ -38,10 +39,14 @@ Windows 准备关机、重启或注销时，助手会暂停状态轮询并丢弃
 | --- | ---: | ---: | ---: | ---: |
 | 下载优先（默认） | 75% | 20% | 5% | 0% |
 | 只看下载 | 100% | 0% | 0% | 0% |
+| 日常均衡 | 50% | 35% | 15% | 0% |
+| 稳定优先 | 35% | 60% | 5% | 0% |
+| 上传优先 | 30% | 20% | 50% | 0% |
+| 双向传输 | 40% | 20% | 40% | 0% |
 | 最低 Ping | 0% | 0% | 0% | 100% |
 | 综合均衡 | 55% | 20% | 5% | 20% |
 
-还可以在「设置」里自定义四项权重，合计 100%，其中下载或 Ping 至少有一项大于 0。
+在「设置 → 高级设置」里拖动一个滑块，其余权重会按比例分配，合计保持 100%。下载或 Ping 至少有一项大于 0。
 
 ![评分设置](docs/weights.png)
 
@@ -55,7 +60,7 @@ Ping 权重为 0 时不发送 ICMP。启用后，通过当前隧道向 1.1.1.1 �
 
 在 Windows 上准备带 Windows Desktop 目标包的 .NET SDK。工程目标是 `net6.0-windows`，支持使用较新主版本的运行时。本次离线构建环境为 SDK 6.0.428 和 Windows Desktop Runtime 10.0.16。在项目根目录打开 PowerShell 并执行以下命令。
 
-构建前准备 Node.js 22、npm 和可访问 NuGet 的 .NET SDK。新面板需要 WebView2 Runtime，使用时无需 Node.js。修改 Web 目录后重新构建前端，再执行发布。
+构建前准备 Node.js 22、npm、Microsoft Edge 和可访问 NuGet 的 .NET SDK。前端构建会在隔离浏览器中用合成数据检查布局。运行面板需要 WebView2 Runtime，无需 Node.js。修改 Web 目录后重新构建前端，再执行发布。
 
 ```powershell
 npm --prefix .\Web ci --ignore-scripts
@@ -81,10 +86,16 @@ dotnet run --project .\Tests\MullvadSpeed.Tests.csproj -c Release
 .\Tests\SetupChecks.ps1
 .\sprint-smoke\Render.ps1
 dotnet .\sprint-smoke\bin\Release\net6.0-windows\CitySmoke.dll --glass
-# Optional Edge layout checks with synthetic data
-npm --prefix .\Web install --no-save --package-lock=false --ignore-scripts playwright@1.59.1
-node .\sprint-smoke\Web.cjs
+# 可选的离线交互检查
+npm --prefix .\Web run design:motion
+npm --prefix .\Web run design:preview
+node .\sprint-smoke\Web.cjs light quick
+node .\sprint-smoke\Web.cjs dark quick
+node .\sprint-smoke\Country.cjs light
+node .\sprint-smoke\Country.cjs dark
 ```
+
+视口和动效检查见[设计与验收规范](DESIGN.md)。离线预览文件 `output/playwright/MullvadSpeed-preview.html` 只使用内存里的合成数据，已移除与客户端通信的接口。
 
 这是开发版。真实 Ping 路径、节点切换、故障恢复及干净系统安装仍待单独验收。
 

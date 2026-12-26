@@ -10,7 +10,7 @@ internal static class Places
     private static readonly Dictionary<string, string> Cities = (
         "tia地拉那 bue布宜诺斯艾利斯 adl阿德莱德 bne布里斯班 mel墨尔本 per珀斯 syd悉尼 vie维也纳 bru布鲁塞尔 for福塔莱萨 sao圣保罗 sof索非亚 " +
         "yyc卡尔加里 mtr蒙特利尔 tor多伦多 van温哥华 scl圣地亚哥 bog波哥大 zag萨格勒布 prg布拉格 cph哥本哈根 tll塔林 hel赫尔辛基 bod波尔多 " +
-        "mrs马赛 par巴黎 ber柏林 dus杜塞尔多夫 fra法兰克福 ath雅典 hkg香港 bud布达佩斯 jpu雅加达 dub都柏林 tlv特拉维夫 mil米兰 pmo巴勒莫 " +
+        "mrs马赛 par巴黎 ber柏林 dus杜塞尔多夫 fra法兰克福 ath雅典 hkg香港 mfm澳门 tpe台北 khh高雄 bud布达佩斯 jpu雅加达 dub都柏林 tlv特拉维夫 mil米兰 pmo巴勒莫 " +
         "osa大阪 tyo东京 kul吉隆坡 qro克雷塔罗 ams阿姆斯特丹 akl奥克兰 los拉各斯 osl奥斯陆 svg斯塔万格 lim利马 mnl马尼拉 waw华沙 lis里斯本 " +
         "buh布加勒斯特 beg贝尔格莱德 sin新加坡 bts布拉迪斯拉发 lju卢布尔雅那 jnb约翰内斯堡 bcn巴塞罗那 mad马德里 vlc瓦伦西亚 got哥德堡 mma马尔默 " +
         "sto斯德哥尔摩 zrh苏黎世 bkk曼谷 ist伊斯坦布尔 glw格拉斯哥 lon伦敦 mnc曼彻斯特 iev基辅 qas阿什本 atl亚特兰大 bos波士顿 chi芝加哥 " +
@@ -19,12 +19,12 @@ internal static class Places
 
     private static readonly Dictionary<string, string> Countries = (
         "al阿尔巴尼亚 ar阿根廷 au澳大利亚 at奥地利 be比利时 br巴西 bg保加利亚 ca加拿大 cl智利 co哥伦比亚 hr克罗地亚 cz捷克 dk丹麦 ee爱沙尼亚 " +
-        "fi芬兰 fr法国 de德国 gr希腊 hk中国香港 hu匈牙利 id印度尼西亚 ie爱尔兰 il以色列 it意大利 jp日本 my马来西亚 mx墨西哥 nl荷兰 nz新西兰 " +
+        "fi芬兰 fr法国 de德国 gr希腊 cn中国 hu匈牙利 id印度尼西亚 ie爱尔兰 il以色列 it意大利 jp日本 my马来西亚 mx墨西哥 nl荷兰 nz新西兰 " +
         "ng尼日利亚 no挪威 pe秘鲁 ph菲律宾 pl波兰 pt葡萄牙 ro罗马尼亚 rs塞尔维亚 sg新加坡 sk斯洛伐克 si斯洛文尼亚 za南非 es西班牙 se瑞典 " +
         "ch瑞士 th泰国 tr土耳其 gb英国 ua乌克兰 us美国").Split(' ').ToDictionary(s => s[..2], s => s[2..]);
 
     internal static string Name(RelayCity c) => Cities.GetValueOrDefault(c.CityCode, c.City);
-    internal static string Country(RelayCity c) => Countries.GetValueOrDefault(c.CountryCode, c.Country);
+    internal static string Country(RelayCity c) => Countries.GetValueOrDefault(CountryGroups.For(c.CountryCode), c.Country);
     internal static RelayCity? Active(Dashboard d) => d.State == "已连接"
         ? d.Cities.FirstOrDefault(c => d.Node.StartsWith(c.CountryCode + "-" + c.CityCode + "-", StringComparison.OrdinalIgnoreCase))
         : null;
@@ -82,7 +82,7 @@ internal sealed class Atlas : Control
         _names.Clear();
         _cities = view.Cities;
         _legend = _cities.Count == 0 ? "等待节点列表" :
-            $"{_cities.Select(c => c.CountryCode).Distinct().Count()} 个国家和地区   ·   {_cities.Count} 座城市   ·   {_cities.Sum(c => c.Count)} 个节点";
+            $"{_cities.Select(c => CountryGroups.For(c.CountryCode)).Distinct().Count()} 个国家和地区   ·   {_cities.Count} 座城市   ·   {_cities.Sum(c => c.Count)} 个节点";
         // A refreshed list carries new relay objects, even when the city is unchanged.
         bool moved = _active?.CountryCode != selected?.CountryCode || _active?.CityCode != selected?.CityCode;
         _active = selected;

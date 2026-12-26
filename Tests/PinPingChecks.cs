@@ -45,6 +45,68 @@ internal static partial class Program
                 "removing the pin restores manual choice");
         });
 
+        await RunScenarioAsync("pins block region switches, full sweeps and stale sweep confirmations", async f =>
+        {
+            f.Arm();
+            var world = (await f.Engine.PrepareFullSweepAsync()).Request ?? throw new InvalidOperationException("global draft");
+            Check(f.Engine.SetPinnedRelay(RelayB) == "", "pin after the sweep prompt");
+            await f.Engine.RunGlobalProbeAsync(world, approveSweepBudget: true);
+            Check((await f.Engine.PrepareFullSweepAsync()).Request == null &&
+                (await f.Engine.PrepareCountrySweepAsync("ca")).Request == null &&
+                f.Engine.PrepareRegionSwitch("ca", "", out _) == null &&
+                f.Engine.PrepareRegionSwitch("ca", "mtr", out _) == null, "a region may resolve to an unpinned host");
+            Check(f.Engine.SetPinnedRelay(null) == "", "unpin");
+            var region = f.Engine.PrepareRegionSwitch("ca", "", out var reason) ?? throw new InvalidOperationException(reason);
+            Check(f.Engine.SetPinnedRelay(RelayB) == "", "pin after the region prompt");
+            await f.Engine.SwitchConfirmedAsync(region);
+            Check(f.Trace.IsEmpty && f.Vpn.Verifications == 0 && f.Engine.View.TotalBytes == 0 &&
+                f.PingHosts.IsEmpty && f.Vpn.Host == Original.Hostname, "stale requests cannot switch or probe");
+        });
+
+        await RunScenarioAsync("autosave preserves pins and authorization while accepting all four weights", async f =>
+        {
+            Check(f.Engine.SetPinnedRelay(RelayB) == "", "pin from monitoring");
+            var values = new Preferences { Mode = RunMode.Automatic, Approval = true,
+                DownloadWeight = 40, StabilityWeight = 10, UploadWeight = 0, PingWeight = 50 };
+            Check(f.Engine.SaveParameters(values, out var deferred) == "" && !deferred, "save four weights");
+            f.Restart();
+            await f.Engine.RefreshAsync();
+            var settings = f.Engine.View.Settings;
+            Check(settings.PingWeight == 50 && settings.DownloadWeight == 40 &&
+                settings.PinnedHostname == RelayB.Hostname && !settings.Approval && settings.Mode == RunMode.Monitor,
+                "the parameter change did not change any permissions");
+            Check(f.Engine.SaveParameters(values with { PingWeight = 49.999 }, out _) != "" &&
+                f.Engine.View.Settings == settings && f.Trace.IsEmpty && f.PingHosts.IsEmpty,
+                "fractional Ping cannot be saved or trigger a probe");
+        });
+
+        await RunScenarioAsync("full sweep ranks deep measurements with verified tunnel Ping when requested", async f =>
+        {
+            f.Arm();
+            var values = f.Engine.View.Settings with
+                { DownloadWeight = 0, StabilityWeight = 0, UploadWeight = 0, PingWeight = 100 };
+            Check(f.Engine.SaveParameters(values, out var deferred) == "" && !deferred, "Ping only");
+            f.PingFor = host => new PingSample(host == RelayC.Hostname ? 5 : 100, 3, 3);
+            var sweep = (await f.Engine.PrepareFullSweepAsync()).Request ?? throw new InvalidOperationException("global draft");
+            await f.Engine.RunGlobalProbeAsync(sweep, approveSweepBudget: true);
+            Check(!f.PingTunnelMismatch && f.PingHosts.Count >= 3 && f.Vpn.Host == RelayC.Hostname &&
+                f.Engine.View.FullSweep is { Running: false, Stage: "done" } result && result.Leader == RelayC.Hostname,
+                "the quickest Ping wins among throughput finalists only with explicit Ping weight");
+        });
+
+        await RunScenarioAsync("country sweep rejects missing Ping when weighted", async f =>
+        {
+            f.Arm();
+            Check(f.Engine.SaveParameters(f.Engine.View.Settings with { DownloadWeight = 65, PingWeight = 10 }, out _) == "",
+                "enable Ping in the scorer");
+            var sweep = (await f.Engine.PrepareCountrySweepAsync("ca")).Request ?? throw new InvalidOperationException("country draft");
+            await f.Engine.RunGlobalProbeAsync(sweep, approveSweepBudget: true);
+            Check(!f.PingTunnelMismatch && f.PingHosts.Contains(RelayB.Hostname) &&
+                f.Vpn.Host == Original.Hostname && !f.Engine.View.RecoveryPending &&
+                f.Engine.View.FullSweep is { Running: false, Valid: 0, Leader: "" },
+                "missing Ping disqualifies a weighted sample and restores the source");
+        });
+
         await RunScenarioAsync("a new pin invalidates outstanding switch and batch requests", async f =>
         {
             f.Arm();

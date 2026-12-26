@@ -29,8 +29,16 @@ internal sealed class OfflineSurface : UserControl
         _receive = receive;
         _failed = failed;
         Dock = DockStyle.Fill;
-        BackColor = Color.FromArgb(240, 246, 255);
         _deadline.Tick += (_, _) => Fail();
+    }
+
+    protected override void OnBackColorChanged(EventArgs e)
+    {
+        base.OnBackColorChanged(e);
+        if (_closed || _browser is not { IsDisposed: false } browser) return;
+        try { browser.DefaultBackgroundColor = BackColor; }
+        catch (Exception e1) when (e1 is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        { Fail(); }
     }
 
     internal async Task StartAsync()
@@ -58,6 +66,10 @@ internal sealed class OfflineSurface : UserControl
             if (_closed) return;
             var controller = environment.CreateCoreWebView2ControllerOptions();
             controller.IsInPrivateModeEnabled = true;
+            // Paint the right color before the first frame. Older runtimes
+            // still receive the regular WebView2 property below.
+            try { controller.DefaultBackgroundColor = BackColor; }
+            catch (Exception e) when (e is NotImplementedException or NotSupportedException) { }
             var browser = _browser = new WebView2
             {
                 Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor, AllowExternalDrop = false

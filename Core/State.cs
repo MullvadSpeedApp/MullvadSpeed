@@ -50,6 +50,7 @@ public sealed record Dashboard(Preferences Settings, string State, string Node, 
     public string AutomationStatus { get; init; } = "";
     public IReadOnlyList<RelayCity> Cities { get; init; } = Array.Empty<RelayCity>();
     public CityProbeProgress? CityProbe { get; init; }
+    public FullSweepProgress? FullSweep { get; init; }
 }
 
 internal sealed record ResultRow(Relay Relay, string Context, int Hour, MeasurementResult Result);

@@ -36,6 +36,26 @@ public sealed class MonitorSession
         return false;
     }
 
+    internal Func<int, CancellationToken, Task> GraceDelay { get; set; } = Task.Delay;
+
+    // Windows may stop initializing new processes several seconds before the
+    // tray receives WM_QUERYENDSESSION. Sample the flag as well as the revision
+    // so even a canceled shutdown can invalidate this particular observation.
+    internal async Task<bool> StillActiveAfterGraceAsync(int revision, CancellationToken stop)
+    {
+        const int graceMs = 8000, stepMs = 250;
+        try
+        {
+            for (int elapsed = 0; elapsed < graceMs; elapsed += stepMs)
+            {
+                if (stop.IsCancellationRequested || !CanPoll(revision)) return false;
+                await GraceDelay(stepMs, stop).ConfigureAwait(false);
+            }
+            return !stop.IsCancellationRequested && CanPoll(revision);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return false; }
+    }
+
     // DetectAsync may start several CLI processes. Scope the launch guard to the
     // observer's async flow, leaving explicit operations and rollback untouched.
     private static readonly AsyncLocal<Func<bool>?> PollAllowed = new();

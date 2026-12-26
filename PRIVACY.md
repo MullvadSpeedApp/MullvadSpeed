@@ -4,7 +4,7 @@
 
 This helper has no analytics, cloud sync or automatic GitHub update check. Monitor mode reads the local Mullvad CLI, relay inventory, interface counters and activity signals. These can include process names and SSH session counters. It does not start speed tests or send ICMP in the background while monitoring.
 
-The per-user installation stores settings, a network context identifier, relay names, providers, timestamps, transfer samples, errors and pending recovery information under `%LOCALAPPDATA%\MullvadSpeed\Data`. Treat the directory as sensitive. Local JSON files are not encrypted by this project. A pending recovery record can contain an exit address and relay constraints. Uninstall retains data unless you request removal.
+The per-user installation stores settings, a network context identifier, relay names, providers, timestamps, transfer samples, errors and pending recovery information under `%LOCALAPPDATA%\MullvadSpeed\Data`. Treat the directory as sensitive. Local JSON files and the appearance schedule in `appearance.txt` are stored as plain text. A pending recovery record can contain an exit address and relay constraints. Uninstall retains data unless you request removal.
 
 The dashboard renders a bundled page in an InPrivate WebView2 instance. The host blocks external page requests and navigation and exposes a limited set of dashboard commands. Hiding the window releases the view. WebView2 can maintain files under Data/WebView and has its own system policies. Exclude this folder from bug reports.
 
@@ -29,7 +29,7 @@ Switching uses the official Mullvad CLI. Serial comparisons can disrupt connecte
 
 上表列出了助手在出口核验、解析域名和测速时使用的服务。「只读核验恢复记录」不改节点，但可能联网核对实际出口。外部服务能看到请求到达时的来源地址、时间和流量。测速上传使用生成的数据，不读取个人文件。
 
-固定节点只更改助手本地规则。解除固定后，原先开启的全自动计划可能恢复。实际切换可能多次打断连接，恢复也可能失败。如有未核验的恢复记录，请先核对官方客户端的连接和保护状态。
+外观与切换时间保存在助手数据目录的 `appearance.txt`。固定节点只更改助手本地规则。解除固定后，原先开启的全自动计划可能恢复。实际切换可能多次打断连接，恢复也可能失败。如有未核验的恢复记录，请先核对官方客户端的连接和保护状态。
 
 ## Before sharing files / 分享文件前
 

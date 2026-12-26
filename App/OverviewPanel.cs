@@ -8,7 +8,7 @@ internal sealed class OverviewPanel : Panel
     private readonly Atlas _atlas = new();
     internal event Action<RelayCity>? CityClicked;
     private readonly Button _run, _verify, _restore, _cancel;
-    private readonly SurfaceButton _choose = new() { Text = "设置优选模式", Primary = true, Symbol = "\uE774" };
+    private readonly SurfaceButton _choose = new() { Text = "查看城市节点", Primary = true, Symbol = "\uE774" };
     private readonly Queue<(double Down, double Up)> _samples = new();
     private readonly ToolTip _details = new() { AutoPopDelay = 15000 };
     private Dashboard? _view;
@@ -25,7 +25,7 @@ internal sealed class OverviewPanel : Panel
     private float Unit => Math.Min(Math.Min(Width / 950f, (Height - Footer) / 452f), DeviceDpi / 96f * 1.2f);
     private float LeftPad => Split * .098f;
 
-    internal OverviewPanel(Button run, Button verify, Button restore, Button cancel, Action chooseMode)
+    internal OverviewPanel(Button run, Button verify, Button restore, Button cancel)
     {
         DoubleBuffered = ResizeRedraw = true;
         BackColor = Theme.Base;
@@ -35,7 +35,6 @@ internal sealed class OverviewPanel : Panel
         _choose.Click += (_, _) =>
         {
             if (_view != null && Places.Active(_view) is { } city) CityClicked?.Invoke(city);
-            else chooseMode();
         };
         Controls.AddRange(new Control[] { _atlas, _run, _verify, _restore, _cancel, _choose });
         AccessibleName = "当前连接、实时速率和测速计划";
@@ -69,8 +68,9 @@ internal sealed class OverviewPanel : Panel
         _atlas.UpdateData(view);
         bool busy = view.Busy || checking || exiting;
         bool needMode = view.Settings.Mode == RunMode.Monitor || !view.Settings.Approval;
-        _choose.Text = Places.Active(view) is { } city ? $"查看{Places.Name(city)}节点" : "设置优选模式";
-        _choose.Visible = !view.RecoveryPending && !busy && needMode;
+        var active = Places.Active(view);
+        if (active != null) _choose.Text = $"查看{Places.Name(active)}节点";
+        _choose.Visible = !view.RecoveryPending && !busy && needMode && active != null;
         _run.Visible = !view.RecoveryPending && !busy && !needMode;
         _cancel.Visible = busy && !checking && !exiting;
         _verify.Visible = view.RecoveryPending && !busy;

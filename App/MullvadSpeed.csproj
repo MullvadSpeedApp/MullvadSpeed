@@ -26,6 +26,11 @@
     <None Update="Land.NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="OnlyWebViewForms" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
   <Target Name="RequireWeb" BeforeTargets="PrepareForBuild" Condition="!Exists('../Web/dist/index.html') Or !Exists('../Web/dist/Web.NOTICE.txt')">
     <Error Text="Build the offline dashboard first. Run npm ci --ignore-scripts and npm run build in Web." />
   </Target>

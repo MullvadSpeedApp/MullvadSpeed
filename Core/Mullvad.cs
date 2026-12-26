@@ -84,12 +84,25 @@ internal sealed class MullvadCommandException : IOException
     }
 }
 
+internal sealed record RelayRegion(string CountryCode, string CityCode)
+{
+    internal bool Valid => CountryCode is { Length: 2 } && CityCode != null &&
+        Regex.IsMatch(CountryCode, @"\A[a-z]{2}\z") && (CityCode == "" || Regex.IsMatch(CityCode, @"\A[a-z0-9]{3}\z"));
+    internal string Selector => CityCode.Length == 0 ? $"country {CountryCode}" : $"city {CityCode}, {CountryCode}";
+    internal bool Includes(Relay relay) => relay.CountryCode == CountryCode &&
+        (CityCode.Length == 0 || relay.CityCode == CityCode);
+    internal static bool IsSelector(string selector) =>
+        Regex.IsMatch(selector, @"\A(?:country [a-z]{2}|city [a-z0-9]{3}, [a-z]{2})\z");
+}
+
 public interface IMullvad
 {
     Task<VpnStatus> StatusAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<Relay>> RelaysAsync(CancellationToken cancellationToken);
     Task<SwitchSnapshot> CaptureAsync(CancellationToken cancellationToken);
     Task SwitchAsync(Relay relay, SwitchSnapshot snapshot, CancellationToken cancellationToken);
+    Task SwitchRegionAsync(string countryCode, string cityCode, SwitchSnapshot snapshot, CancellationToken cancellationToken)
+        => throw new NotSupportedException("当前适配器不支持按地区选择。");
     Task<VpnStatus> RestoreAsync(SwitchSnapshot snapshot, CancellationToken cancellationToken);
     Task<VpnStatus> VerifyRestoredReadOnlyAsync(SwitchSnapshot snapshot, CancellationToken cancellationToken);
     Task<bool> OwnsSelectorAsync(SwitchSnapshot snapshot, string possibleHost, CancellationToken cancellationToken);
@@ -201,11 +214,23 @@ public sealed class MullvadCli : IMullvad
         }
     }
 
-    public async Task SwitchAsync(Relay relay, SwitchSnapshot snapshot, CancellationToken cancellationToken)
+    public Task SwitchAsync(Relay relay, SwitchSnapshot snapshot, CancellationToken cancellationToken)
     {
         if (!RelayHostname.IsMatch(relay.Hostname))
             throw new InvalidOperationException("候选节点名称无效。");
+        return ApplyLocationAsync(relay, null, snapshot, cancellationToken);
+    }
 
+    public Task SwitchRegionAsync(string countryCode, string cityCode, SwitchSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        var region = new RelayRegion(countryCode, cityCode);
+        if (!region.Valid) throw new InvalidOperationException("无效的国家或城市代码。");
+        return ApplyLocationAsync(null, region, snapshot, cancellationToken);
+    }
+
+    private async Task ApplyLocationAsync(Relay? relay, RelayRegion? region, SwitchSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        var target = region?.Selector ?? SelectorFor(relay!.Hostname);
         await mutation.WaitAsync(cancellationToken);
         try
         {
@@ -214,14 +239,25 @@ public sealed class MullvadCli : IMullvad
             if (policy.Fingerprint != snapshot.PolicyFingerprint || !OwnsLocation(snapshot, policy.Location))
                 throw new InvalidOperationException("Mullvad 设置已改变，本次切换停止。");
             var expected = ApplyVerifiedPolicy(snapshot, policy);
-            if (!policy.Filters.Allows(relay) || !(await RelaysAsync(cancellationToken)).Any(x => x == relay))
-                throw new InvalidOperationException("候选节点已离线或超出既有 Mullvad 供应商、所有权限制。");
+            if (relay != null && !policy.Filters.Allows(relay))
+                throw new InvalidOperationException("候选节点超出既有 Mullvad 供应商、所有权限制。");
+            var live = await RelaysAsync(cancellationToken);
+            if (region != null && !live.Any(r => region.Includes(r) && policy.Filters.Allows(r)))
+                throw new InvalidOperationException("目标地区没有符合约束的可用节点。");
+            if (relay != null && !live.Contains(relay))
+            {
+                // A long round can outlive one relay. A changed policy, incomplete listing or
+                // changed server details, however, must never be treated as a skippable timeout.
+                await VerifyPolicyAsync(policy.Location, snapshot.PolicyFingerprint, false, cancellationToken);
+                if (live.Count > 0 && !live.Any(r => r.Hostname == relay.Hostname))
+                    throw new CandidateConnectionException("候选节点已从官方可用清单下线。");
+                throw new InvalidOperationException("无法核验官方清单或候选节点资料已变化。");
+            }
             var status = await StatusAsync(cancellationToken);
             if (!RunningRelay(status) || !MatchesSelector(policy.Location, status.Hostname!) ||
                 (policy.Location == snapshot.Location && !CanStartFromOriginal(snapshot, status, verifiedRestoration)))
                 throw new InvalidOperationException("Mullvad 连接已由其他操作改变或尚未稳定。");
 
-            var target = SelectorFor(relay.Hostname);
             if (policy.Location != target)
             {
                 var latest = await ReadPolicyAsync(cancellationToken);
@@ -255,7 +291,7 @@ public sealed class MullvadCli : IMullvad
     public async Task<bool> OwnsSelectorAsync(SwitchSnapshot snapshot, string possibleHost,
         CancellationToken cancellationToken)
     {
-        var selector = possibleHost == snapshot.Location ? snapshot.Location :
+        var selector = possibleHost == snapshot.Location || RelayRegion.IsSelector(possibleHost) ? possibleHost :
             RelayHostname.IsMatch(possibleHost) ? SelectorFor(possibleHost) : null;
         if (selector is null)
             return false;

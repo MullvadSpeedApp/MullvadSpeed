@@ -17,11 +17,11 @@ The switching adapter targets the Mullvad **2026.5** CLI and daemon. It checks c
 
 During shutdown, restart or sign-out, the assistant pauses polling and discards interrupted status checks. If Windows cancels the request, the first fresh check only restores monitoring. CLI errors during normal use still raise alerts.
 
-Drag the globe or search for a city. A green dot identifies the current relay and the selected row is highlighted in blue. Quick and deep measurements have separate charts. On narrow windows the selected relay’s history appears below the list. The dashboard releases the web view when hidden. Reduced motion keeps readings and progress visible. The native dashboard remains available as a fallback.
+Drag the globe, hover over a country or search for a city. Select a region to explore available locations. The current relay has a dot beside its name. Select a row to compare quick and deep measurement history. On narrow windows, details appear below the list. The interface follows Windows, switches on a schedule or stays light or dark. Reduced motion keeps the selected tab, readings and progress visible. Hiding the dashboard releases the web view. A native dashboard is available as a fallback.
 
 The globe uses a bundled land mask with WebGL and a Canvas fallback. The rolling digits adapt [Motion Primitives](https://github.com/ibelick/motion-primitives/tree/120f64f6ca60348e251f929e9c81f11ccbe45eda). The controls use [Metal](https://libraries.dev/metal) and [Beam](https://libraries.dev/beam). The build collects third-party notices in Web.NOTICE.txt.
 
-![City test in progress using simulated relays and speeds](docs/progress.png)
+![Global shortlist in progress with simulated results](docs/progress.png)
 
 ## Choose what matters
 
@@ -29,14 +29,21 @@ The globe uses a bundled land mask with WebGL and a Canvas fallback. The rolling
 | --- | ---: | ---: | ---: | ---: |
 | Download first (default) | 75% | 20% | 5% | 0% |
 | Download only | 100% | 0% | 0% | 0% |
+| Everyday | 50% | 35% | 15% | 0% |
+| Stability | 35% | 60% | 5% | 0% |
+| Upload | 30% | 20% | 50% | 0% |
+| Bidirectional | 40% | 20% | 40% | 0% |
 | Lowest Ping | 0% | 0% | 0% | 100% |
 | Balanced | 55% | 20% | 5% | 20% |
 
-Select a preset or enter custom weights in **设置**, then click **保存设置**. The total must be 100% and download or Ping must have a positive weight. The default makes no ICMP requests.
+Choose a preset in **设置** or open **高级设置** to adjust the four linked sliders. The remaining weights redistribute to keep the total at 100%. Download or Ping must have a positive weight. Valid settings save automatically. Changing mode requires separate approval to enable switching. The default makes no ICMP requests.
+
+![Linked scoring weights](docs/weights.png)
 
 - **Pin** in a city row saves one hostname locally and suspends scheduled and multi-relay comparisons. Selecting the pinned relay still requires manual confirmation. Unpin from the city or Settings to resume the saved strategy. Changes made in Mullvad itself are never forced back.
 - **City test** measures only eligible relays in that city under the rolling budget and attempts to restore the previous location. With Ping disabled, the list sorts by average download speed. With Ping enabled, it sorts by the selected score. Quick tests have no upload phase. When only upload and Ping are weighted, quick tests shortlist by Ping. Final automatic selection then requires upload results from both relays. The user chooses the final relay.
 - **One-click selection** tests a baseline, shortlists candidates, then compares longer transfers on matching sources. By default, the winner must improve the score by at least 20%. Otherwise the assistant attempts to restore the original selector. A city or country selector may return a different relay in that location.
+- **Full sweep** and **regional selection** are separately confirmed manual actions. A quick download test ranks eligible relays in the chosen area. Up to ten advance to sustained tests. The highest valid score wins without the usual minimum improvement. Check the one-time traffic limit before confirming. The run can exceed the regular budget, still counts toward six-hour usage and may interrupt active connections repeatedly.
 
 ![Synthetic history, pinned relay and Ping readings](docs/pin.png)
 
@@ -50,7 +57,7 @@ Lowest Ping uses inverse median latency. Mixed scoring combines bounded throughp
 
 Use the .NET SDK with Windows Desktop targeting packs. The source targets `net6.0-windows` and permits major runtime roll-forward. The offline build was checked with SDK 6.0.428 and Windows Desktop Runtime 10.0.16. Install the official Mullvad VPN client separately. Run these commands from the repository root in PowerShell.
 
-Build with Node.js 22, npm and a .NET SDK with NuGet access. The dashboard uses the installed WebView2 Runtime. Node.js is only needed during development. Rebuild the web bundle after editing the Web directory.
+Use Node.js 22, npm, Microsoft Edge and a .NET SDK with NuGet access. The build checks the dashboard in an isolated browser using synthetic data. The installed app uses WebView2 and needs no Node.js. Rebuild the web bundle after editing the Web directory.
 
 ```powershell
 npm --prefix .\Web ci --ignore-scripts
@@ -78,10 +85,16 @@ dotnet run --project .\Tests\MullvadSpeed.Tests.csproj -c Release
 .\Tests\SetupChecks.ps1
 .\sprint-smoke\Render.ps1
 dotnet .\sprint-smoke\bin\Release\net6.0-windows\CitySmoke.dll --glass
-# Optional Edge layout checks with synthetic data
-npm --prefix .\Web install --no-save --package-lock=false --ignore-scripts playwright@1.59.1
-node .\sprint-smoke\Web.cjs
+# Optional offline interaction checks
+npm --prefix .\Web run design:motion
+npm --prefix .\Web run design:preview
+node .\sprint-smoke\Web.cjs light quick
+node .\sprint-smoke\Web.cjs dark quick
+node .\sprint-smoke\Country.cjs light
+node .\sprint-smoke\Country.cjs dark
 ```
+
+See [design and acceptance](DESIGN.md) for the viewport matrix and motion rules. The standalone preview in `output/playwright/MullvadSpeed-preview.html` uses an in-memory fixture and has no native bridge.
 
 This is a development build. Offline checks cover simulated switching, cancellation, rollback, scoring, pinning and UI behavior. Live ICMP routing, real relay changes, recovery under real failure and installation on a clean PC still require separate validation. See [privacy, safeguards and data flow](PRIVACY.md) before testing.
 

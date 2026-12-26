@@ -6,26 +6,84 @@ internal static partial class Program
     {
         const int dllInitFailed = unchecked((int)0xC0000142);
         Check(!MullvadCommandException.Exit(dllInitFailed, "timed out").TimedOut, "DLL failure is never retried");
-        await RunScenarioAsync("DLL initialization failure during normal use remains actionable", async f =>
+        await RunScenarioAsync("normal DLL failure reports once after grace, stays visible and recovers", async f =>
         {
             int initial = f.Vpn.StatusReads;
+            int elapsed = 0;
+            string? confirmed = null;
+            f.Engine.Session.SystemEnding = () => false;
+            f.Engine.Session.GraceDelay = (ms, _) =>
+            {
+                Check(ms is >= 200 and <= 250, "short shutdown sampling interval");
+                elapsed += ms;
+                var v = f.Engine.View;
+                Check(v.State == "状态未确认" && v.NextRun is null &&
+                    (confirmed == null ? v.Logs.Count == 0 : v.Message == confirmed),
+                    "no stale status, premature alert or flicker during grace");
+                return Task.CompletedTask;
+            };
+            f.Vpn.StatusFailures.Enqueue(MullvadCommandException.Exit(dllInitFailed, "timed out"));
+            await f.Engine.RefreshAsync();
+            confirmed = f.Engine.View.Logs.Single(x => x.Kind == "异常").Message;
+            Check(elapsed == 8000 && f.Vpn.StatusReads == initial + 1 && confirmed.Contains("DLL 初始化失败") &&
+                confirmed.Contains("0xC0000142") && confirmed.Contains(dllInitFailed.ToString()),
+                "one failure is actionable without an extra CLI read");
             f.Vpn.StatusFailures.Enqueue(MullvadCommandException.Exit(dllInitFailed, ""));
             await f.Engine.RefreshAsync();
-            Check(f.Vpn.StatusReads == initial + 1 && f.Engine.View.State == "状态未确认" &&
-                f.Engine.View.Logs.Single(x => x.Kind == "异常").Message.Contains(dllInitFailed.ToString()),
-                "an exit code alone does not identify shutdown");
+            Check(elapsed == 16000 && f.Vpn.StatusReads == initial + 2 && f.Engine.View.Logs.Count == 1,
+                "repeated DLL failures are deduplicated");
             await f.Engine.RefreshAsync();
-            Check(f.Engine.View.State == "已连接" && f.Engine.View.Logs.First().Message.Contains("已恢复"),
+            Check(f.Engine.View.State == "已连接" && f.Engine.View.Logs.Count == 2 &&
+                f.Engine.View.Logs.First().Message.Contains("已恢复"),
                 "a genuine monitor failure still has a recovery notification");
         });
-        await RunScenarioAsync("shutdown notice arriving just after DLL failure suppresses the false alarm", async f =>
+        foreach (var signal in new[] { "late shutdown", "canceled shutdown", "transient system flag" })
+        await RunScenarioAsync($"DLL failure suppressed by {signal} during grace", async f =>
         {
             int initial = f.Vpn.StatusReads;
+            var session = f.Engine.Session;
+            int revision = session.Revision, elapsed = 0;
+            bool pulse = false;
+            session.SystemEnding = () =>
+            {
+                bool value = pulse;
+                pulse = false;
+                return value;
+            };
+            session.GraceDelay = (ms, _) =>
+            {
+                elapsed += ms;
+                if (elapsed == 4000)
+                {
+                    if (signal == "transient system flag") pulse = true;
+                    else
+                    {
+                        session.NotifyEnding(true);
+                        if (signal == "canceled shutdown") session.NotifyEnding(false);
+                    }
+                }
+                return Task.CompletedTask;
+            };
+            f.Vpn.StatusFailures.Enqueue(MullvadCommandException.Exit(dllInitFailed, ""));
+            await f.Engine.RefreshAsync();
+            Check(elapsed == 4000 && session.Revision != revision && !pulse &&
+                f.Vpn.StatusReads == initial + 1 && f.Engine.View.Logs.Count == 0,
+                "stop on late signal without retry or warning");
+            session.NotifyEnding(false);
+            await f.Engine.RefreshAsync();
+            Check(f.Vpn.StatusReads == initial + 2 && f.Engine.View.State == "已连接" &&
+                f.Engine.View.Logs.Count == 0 && f.Vpn.Switches == 0 && f.Probes == 0,
+                "fresh poll without a fictitious recovery or network action");
+        });
+        await RunScenarioAsync("stopping the observer cancels DLL grace without throwing", async f =>
+        {
+            f.Engine.Session.GraceDelay = (_, token) => Task.Delay(Timeout.Infinite, token);
             f.Vpn.StatusFailures.Enqueue(MullvadCommandException.Exit(dllInitFailed, ""));
             var read = f.Engine.RefreshAsync();
-            f.Engine.Session.NotifyEnding(true);
-            await read;
-            Check(f.Vpn.StatusReads == initial + 1 && f.Engine.View.Logs.Count == 0, "no retry or warning");
+            Check(!read.IsCompleted && f.Engine.View.State == "状态未确认", "grace is active");
+            f.Engine.Dispose();
+            await read.WaitAsync(TimeSpan.FromSeconds(2));
+            Check(f.Engine.View.Logs.Count == 0, "shutdown did not create an alert");
         });
         await RunScenarioAsync("Windows shutdown flag alone pauses polling and guards nested CLI reads", async f =>
         {

@@ -1,93 +1,188 @@
 .ms-earth {
-    position: relative;
+    position:relative;
     width:100%;
     height:100%;
     isolation:isolate;
     overflow:clip;
     user-select:none;
     -webkit-user-select:none;
-    color:#10264f;
+    color:var(--ink,#172a26);
+    container-type:size;
 }
-.ms-earth [hidden]{display:none!important}
-.ms-earth-glass, .ms-earth-shadow, .ms-earth-marks {
+.ms-earth [hidden] { display:none!important }
+.ms-earth-glass,.ms-earth-shadow,.ms-earth-marks,.ms-earth-lens {
     position:absolute;
     pointer-events:none;
     max-width:none;
     max-height:none;
 }
-.ms-earth-glass { border-radius:50%; box-shadow:0 19px 44px -25px #2652df76,0 3px 12px -6px #4788d952; }
-.ms-earth-shadow {
-    bottom:.25%;
-    left:18%;
-    right:18%;
-    height:10%;
-    border-radius:50%;
-    background:radial-gradient(closest-side,#5655c64d,#8993dd36 50%,#8a96ff00);
-    filter:blur(8px);
+.ms-earth-glass {
+    border-radius:var(--radius-circle);
+    box-shadow:0 15px 36px -16px #2f474837,0 4px 14px -8px #42524e2f;
 }
+:root[data-theme=dark] .ms-earth-glass {
+    box-shadow:4px 16px 38px -16px #000b,-10px -11px 40px -16px #c3e5ed32;
+}
+.ms-earth-lens {
+    border-radius:var(--radius-circle);
+    overflow:hidden;
+    box-shadow:inset 1px 2px 3px #fff8,inset -1px -1px 2px #ffffff52;
+}
+:root[data-theme=dark] .ms-earth-lens {
+    box-shadow:inset 1px 1px 2px #e6f9ff70,inset -1px -1px 2px #daeaff24;
+}
+.ms-earth-shadow {
+    bottom:0;
+    left:25%;right:25%;
+    height:7%;
+    border-radius:var(--radius-circle);
+    background:radial-gradient(closest-side,#354b482b,transparent);
+    filter:blur(6px);
+}
+:root[data-theme=dark] .ms-earth-shadow { background:radial-gradient(closest-side,#000b,transparent) }
 .ms-earth-marks {
-    inset:0;
-    width:100%;
-    height:100%;
+    inset:0;width:100%;height:100%;
     touch-action:none;
     pointer-events:auto;
     cursor:grab;
     outline-offset:-4px;
-    border-radius:26px;
+    border-radius:var(--radius-16);
 }
 .ms-earth-marks:active {cursor:grabbing}
-.ms-earth .ms-earth-tag,.ms-earth .ms-earth-tools {
-    position:absolute;
-    border:1px solid #ffffffed;
-    backdrop-filter:blur(16px) saturate(170%);
-    background:linear-gradient(160deg,#fffffff2,#eff7ffbb 72%,#ffffffb8);
-    color:#162e58;
-    box-shadow:inset 0 1px 2px #ffffffba,inset 1px -1px 4px #ffffff80,0 9px 28px -7px #0b388144,0 2px 4px #29479814;
-}
 .ms-earth .ms-earth-tag {
+    position:absolute;
     display:flex;
     justify-content:center;
     align-items:center;
     flex-direction:column;
-    padding:4px 11px;
+    left:0;top:0;
+    padding:var(--space-4) var(--space-10);
+    gap:var(--space-2);
     cursor:pointer;
-    left:0;
-    top:0;
-    border-radius:17px;
+    border-radius:var(--radius-16);
     font:inherit;
     line-height:1.4;
-    transition:background-color .2s;
+    color:inherit;
+    border:1px solid var(--line);
+    background:color-mix(in srgb,var(--tag-background) 89%,transparent);
+    backdrop-filter:blur(14px) saturate(125%);
+    box-shadow:inset 0 1px var(--rim),var(--tag-shadow);
+    transition:none;
 }
-.ms-earth .ms-earth-tag:hover {background-color:#fff;}
-.ms-earth-tag span {display:flex;gap:9px;align-items:baseline;white-space:nowrap;max-width:100%;}
-.ms-earth-tag b {overflow:hidden;text-overflow:ellipsis;letter-spacing:.03em;font-size:14px;font-weight:650;}
-.ms-earth-tag em {font:600 11px/1 'Segoe UI',sans-serif;color:#2762c9;letter-spacing:.11em}
-.ms-earth-tag small {font-size:11px;color:#40567b;white-space:nowrap}
+.ms-earth .ms-earth-tag:enabled:hover {
+    color:var(--earth-highlight);
+    border-color:color-mix(in srgb,var(--earth-highlight) 33%,transparent);
+    background:var(--tag-background);
+}
+.ms-earth-tag span {display:flex;gap:var(--space-6);align-items:center;white-space:nowrap;max-width:100%}
+.ms-earth-tag b {overflow:hidden;text-overflow:ellipsis;letter-spacing:var(--tracking-label);font-size:var(--type-13);font-weight:600}
+.ms-earth-tag em {
+    font:650 var(--type-10)/1.4 'Segoe UI',sans-serif;color:var(--earth-highlight);
+    letter-spacing:var(--tracking-code);background:var(--t-selected);padding:var(--space-2) var(--space-6);
+    border-radius:var(--radius-pill);
+}
+.ms-earth-tag small {font-size:var(--type-12);color:var(--muted,#536965);white-space:nowrap}
 .ms-earth .ms-earth-tools {
+    position:absolute;
     bottom:5%;
-    right:4%;
+    right:3%;
     display:flex;
     flex-direction:column;
-    gap:2px;
-    padding:4px;
-    border-radius:22px;
+    gap:var(--space-2);
+    padding:var(--space-4);
+    border-radius:var(--radius-pill);
+    border:1px solid var(--line);
+    box-shadow:inset 0 1px var(--rim),0 3px 13px -5px var(--shade);
+    color:var(--quiet);
+    background:var(--panel);
+    backdrop-filter:blur(14px) saturate(120%);
 }
 .ms-earth-tools button {
     border:0;
-    width:32px;
-    height:32px;
+    width:var(--size-36);height:var(--size-36);
     padding:0;
     display:grid;
     place-items:center;
     background:none;
-    border-radius:50%;
+    border-radius:var(--radius-circle);
     box-shadow:none;
     color:inherit;
     cursor:pointer;
 }
-.ms-earth-tools button:hover {background:#d5e9fd;color:#125dce}
-.ms-earth-tools button:active {background:#b1d5ff}
-.ms-earth :focus-visible {outline:2px solid #1365e5}
-@media (max-width:620px) {
-    .ms-earth .ms-earth-tools {right:2%;bottom:1%;}
+.ms-earth-tools button:enabled:hover {
+    background:var(--tag-background);color:var(--earth-highlight);
+    box-shadow:inset 0 1px var(--glass-edge),var(--tag-shadow);
+}
+.ms-earth-tools button:enabled:active {color:var(--earth-highlight);background:var(--line)}
+.ms-earth :focus-visible {outline:2px solid var(--earth-highlight)}
+@container (max-height:330px) {
+    .ms-earth .ms-earth-tools {bottom:4%;right:2%}
+    .ms-earth-tools button {height:var(--size-32);width:var(--size-32)}
+}
+@container (max-aspect-ratio:1/1) or ((max-aspect-ratio:5/4) and (max-width:438px)) {
+    .ms-earth .ms-earth-tools {flex-direction:row;bottom:0;right:0}
+    .ms-earth .ms-earth-marks,.ms-earth .ms-earth-plate {height:calc(100% - var(--size-40))}
+    .ms-earth .ms-earth-shadow {bottom:var(--size-40)}
+}
+@media (prefers-reduced-motion:no-preference) {
+    .ms-earth-lens::before {
+        content:"";position:absolute;inset:0;
+        background:linear-gradient(120deg,transparent 28%,#ffffff2b 43%,#ffffff13 48%,transparent 67%);
+        opacity:0;
+        animation:ms-lens-entry 620ms var(--ease-out);
+    }
+    .ms-earth-tag span,.ms-country-tip:not([hidden]) {
+        animation:ms-label-in var(--motion-fast) var(--ease-out);
+    }
+    .ms-earth-tools button svg,.ms-earth-tag:enabled {
+        transition:scale var(--motion-settle) var(--ease-bounce);
+    }
+    .ms-earth-tools button:active svg,.ms-earth-tag:enabled:active {
+        transition:none;scale:.91;
+    }
+}
+@keyframes ms-lens-entry {
+    from { opacity:1; transform:translate3d(-110%,0,0) }
+    to { opacity:1; transform:translate3d(112%,0,0) }
+}
+@keyframes ms-label-in {
+    from { opacity:.65; scale:.96 }
+    to { opacity:1; scale:1 }
+}
+@media (forced-colors:active) {
+    .ms-earth .ms-earth-tools,.ms-earth .ms-earth-tag,.ms-earth .ms-country-tip {
+        background:Canvas;border:1px solid ButtonText;
+    }
+    .ms-earth-tools button:enabled:hover { outline:1px solid Highlight }
+}
+/* Keep the contact shadow feathered at the edge of the viewport. */
+.ms-earth:not(.zoomed) { overflow-clip-margin:24px }
+
+.ms-earth-tag:disabled {cursor:default;pointer-events:none}
+
+
+/* A keyboard focus ring follows the globe, not its rectangular drag area. */
+.ms-earth .ms-earth-marks:focus, .ms-earth .ms-earth-marks:focus-visible {outline:none}
+.ms-earth:has(.ms-earth-marks:focus-visible:not([data-pointer])) .ms-earth-glass {
+    outline:2px solid var(--earth-highlight);
+    outline-offset:3px;
+}
+.ms-earth.zoomed:has(.ms-earth-marks:focus-visible:not([data-pointer])) .ms-earth-tools {
+    outline:2px solid var(--earth-highlight);
+    outline-offset:3px;
+}
+.ms-earth.zoomed {border-radius:var(--radius-24)}
+.ms-earth.zoomed .ms-earth-tools {background:var(--tag-background);box-shadow:var(--tag-shadow)}
+.ms-earth-plate {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.ms-country-tip {
+    pointer-events:none;position:absolute;left:0;top:0;display:grid;gap:var(--space-4);justify-items:center;
+    max-width:min(var(--tooltip-max),82%);padding:var(--space-8) var(--space-12);border:1px solid var(--line);border-radius:var(--radius-16);
+    box-shadow:inset 0 1px var(--rim),var(--tag-shadow);background:var(--tag-background);backdrop-filter:blur(12px);
+    font-size:var(--type-13);line-height:1.35
+}
+.ms-country-tip b {max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:610}
+.ms-country-tip span {font-size:var(--type-11);color:var(--muted);white-space:nowrap}
+
+@media (pointer:coarse) {
+  .ms-earth-tools button,.ms-earth .ms-earth-tag {min-width:var(--control-height);min-height:var(--control-height)}
 }

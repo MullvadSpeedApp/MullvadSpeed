@@ -1,18 +1,24 @@
 namespace MullvadSpeed.Core;
 
-// An in-memory request belongs to one visible city selection and can be used once.
+// An in-memory request belongs to one visible city or region selection and can be used once.
 public sealed class ManualSwitchRequest
 {
-    internal ManualSwitchRequest(Relay target, VpnStatus source, NetworkSample sample, string version, RunMode mode)
+    internal ManualSwitchRequest(Relay? target, VpnStatus source, NetworkSample sample, string version, RunMode mode,
+        RelayRegion? region = null)
     {
-        Target = target;
+        if ((target == null) == (region == null)) throw new ArgumentException("请选择一个节点或一个地区。");
+        ExactRelay = target;
+        Region = region;
         Source = source;
         Network = sample.Context;
         Risk = sample.CurrentRisk;
         Version = version;
         Mode = mode;
     }
-    public Relay Target { get; }
+    public Relay Target => ExactRelay ?? throw new InvalidOperationException("已选择地区，具体节点由 Mullvad 分配。");
+    internal Relay? ExactRelay { get; }
+    internal RelayRegion? Region { get; }
+    internal string Selector => Region?.Selector ?? Target.Hostname;
     public string SourceNode => Source.Hostname!;
     internal TransferRisk Risk { get; }
     public string ActivityWarning => Risk switch
@@ -32,7 +38,7 @@ public sealed class ManualSwitchRequest
 public sealed partial class Engine
 {
     private volatile bool _cityBrowserOpen;
-    private ManualSwitchRequest? _pendingSwitch;
+    private volatile ManualSwitchRequest? _pendingSwitch;
 
     public IReadOnlyList<RelayHistory> GetRelayHistory(string hostname)
     {
@@ -49,7 +55,11 @@ public sealed partial class Engine
         lock (_gate)
         {
             if (!open) { _pendingSwitch = null; _pendingProbe = null; }
-            if (open) _pendingGlobal = null;
+            if (open)
+            {
+                _pendingGlobal = null;
+                if (_pendingSwitch?.Region != null) _pendingSwitch = null;
+            }
             if (_cityBrowserOpen == open) return;
             _cityBrowserOpen = open;
             PublishLocked();
@@ -100,18 +110,25 @@ public sealed partial class Engine
         lock (_gate) return CheckSwitch(relay);
     }
 
-    private string CheckSwitch(Relay target)
+    private string CheckSwitch(Relay? target, RelayRegion? region = null)
     {
         var disk = _store.Read();
-        if (!_cityBrowserOpen || _stop.IsCancellationRequested) return "请从城市列表重新选择节点。";
+        if (_stop.IsCancellationRequested || !Session.CanPoll(_observedRevision)) return "请等待 Windows 会话稳定。";
+        if (region == null && !_cityBrowserOpen) return "请从城市列表重新选择节点。";
+        if (region != null && (_cityBrowserOpen || _pendingGlobal != null || _pendingProbe != null))
+            return "请返回概览并完成其他操作后再选择地区。";
         if (_run is not null) return "请等待当前任务完成。";
         if (disk.Recovery is not null) return "请先在全球概览核验上次恢复记录。";
         if (_monitorNotice is not null || !_status.Connected || string.IsNullOrEmpty(_status.Hostname)) return "等待 Mullvad 连接稳定。";
-        if (_status.Hostname == target.Hostname) return "已连接到此节点。";
-        if (disk.Settings.PinnedHostname.Length != 0 && disk.Settings.PinnedHostname != target.Hostname)
+        if (_status.Hostname == target?.Hostname) return "已连接到此节点。";
+        if (disk.Settings.PinnedHostname.Length != 0 && disk.Settings.PinnedHostname != target?.Hostname)
             return $"已固定 {disk.Settings.PinnedHostname}，请先解除固定。";
         if (!Approved(disk)) return "请先启用手动优选并确认授权。";
-        if (!_capability.Cities.Any(c => c.CountryCode == target.CountryCode && c.CityCode == target.CityCode && c.Relays.Contains(target)))
+        if (region != null && (!region.Valid || !_capability.Cities.Any(c => c.CountryCode == region.CountryCode &&
+            (region.CityCode == "" || c.CityCode == region.CityCode) && c.Relays.Any(region.Includes))))
+            return "目标国家或地区已不可用。";
+        if (region == null && (target == null || !_capability.Cities.Any(c => c.CountryCode == target.CountryCode &&
+            c.CityCode == target.CityCode && c.Relays.Contains(target))))
             return "节点列表已更新，请重新选择。";
         if (!_net.CanConfirm) return _net.ActivityReason ?? "网络不可用或存在无法确认的受保护活动。";
         return "";
@@ -129,7 +146,19 @@ public sealed partial class Engine
         }
     }
 
+    public ManualSwitchRequest? PrepareRegionSwitch(string countryCode, string cityCode, out string reason)
+    {
+        lock (_gate)
+        {
+            var region = new RelayRegion(countryCode, cityCode);
+            reason = CheckSwitch(null, region);
+            if (reason.Length != 0) return null;
+            return _pendingSwitch = new(null, _status, _net, _capability.Version, _store.Read().Settings.Mode, region);
+        }
+    }
+
     private bool MatchesRequest(ManualSwitchRequest request, DiskState disk) =>
+        (disk.Settings.PinnedHostname.Length == 0 || disk.Settings.PinnedHostname == request.ExactRelay?.Hostname) &&
         request.Mode == disk.Settings.Mode && Approved(disk) &&
         request.Version == _capability.Version && request.Network == _net.Context &&
         _status.Connected && MullvadCli.SameTunnel(request.Source, _status) &&
@@ -144,20 +173,22 @@ public sealed partial class Engine
             _pendingSwitch = null;
             if (request.Risk != TransferRisk.None && !acceptRisk)
                 return "请先确认本次切换的传输中断风险。";
-            var blocked = CheckSwitch(request.Target);
+            var blocked = CheckSwitch(request.ExactRelay, request.Region);
             if (blocked.Length > 0) return blocked;
             if (!_net.CoveredBy(request.Risk)) return "检测到新的传输活动，请重新确认切换风险。";
             if (Environment.TickCount64 - request.Created > 90000 || !MatchesRequest(request, _store.Read()))
                 return "确认已过期或当前连接已变化，请重新确认。";
             _run = run = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            _sweepProgress = null;
             _manualRisk = request.Risk;
             run.CancelAfter(TimeSpan.FromSeconds(100));
-            _message = $"正在核验当前出口和目标 {request.Target.Hostname}…";
+            _message = $"正在核验当前出口和目标 {request.Selector}…";
             PublishLocked();
         }
 
         var ct = run.Token;
-        var target = request.Target;
+        var region = request.Region;
+        var selector = request.Selector;
         Recovery? journal = null;
         string Finish(string message) => _message = message;
         try
@@ -168,7 +199,8 @@ public sealed partial class Engine
             var original = await _vpn.CaptureAsync(ct).ConfigureAwait(false);
             if (!original.Original.Connected || !MullvadCli.SameTunnel(request.Source, original.Original))
                 return Finish("当前连接已变化，请重新确认节点。");
-            if (!(await _vpn.RelaysAsync(ct).ConfigureAwait(false)).Contains(target))
+            var live = await _vpn.RelaysAsync(ct).ConfigureAwait(false);
+            if (region != null ? !live.Any(region.Includes) : !live.Contains(request.Target))
                 return Finish("所选节点已下线或不再符合当前设置。");
             if (!await _vpn.VerifyExitAsync(request.SourceNode, ct).ConfigureAwait(false))
                 return Finish("当前出口未通过核验，已停止切换。");
@@ -181,22 +213,35 @@ public sealed partial class Engine
                 var disk = _store.Read();
                 if (disk.Recovery is not null || !MatchesRequest(request, disk))
                     return Finish("网络活动、授权或连接已变化，请重新确认。");
-                var entry = new Recovery(original, original.Location, target.Hostname, request.Version);
+                var entry = new Recovery(original, original.Location, selector, request.Version);
                 _store.Update(s => s with { Recovery = entry });
                 journal = entry;
-                _message = $"正在切换并核验 {target.Hostname}…";
+                _message = $"正在切换并核验 {selector}…";
                 PublishLocked();
             }
-            await _permit.ExecuteAsync(() => _vpn.SwitchAsync(target, original, ct), request.Risk).ConfigureAwait(false);
+            await _permit.ExecuteAsync(() => region == null
+                ? _vpn.SwitchAsync(request.Target, original, ct)
+                : _vpn.SwitchRegionAsync(region.CountryCode, region.CityCode, original, ct), request.Risk).ConfigureAwait(false);
             var status = await _vpn.StatusAsync(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            if (!status.Connected || status.Hostname != target.Hostname ||
+            if (!status.Connected || string.IsNullOrEmpty(status.Hostname) ||
+                (region == null ? status.Hostname != selector : !live.Any(r => r.Hostname == status.Hostname && region.Includes(r))) ||
                 MullvadCli.ProtectionProblem(original.Original, status, original.AntiCensorshipMode, original.WireguardPort) != null)
                 throw new CandidateConnectionException("实际出口或隧道保护与确认目标不一致。");
+            if (region != null)
+            {
+                if (!await _vpn.VerifyExitAsync(status.Hostname, ct).ConfigureAwait(false) ||
+                    !await _vpn.OwnsSelectorAsync(original, selector, ct).ConfigureAwait(false))
+                    throw new CandidateConnectionException("无法确认所选地区或实际出口。");
+                await ConfirmCurrentTunnelAsync(status, ct).ConfigureAwait(false);
+            }
             lock (_gate)
             {
                 ct.ThrowIfCancellationRequested();
-                string result = $"手动切换 {request.SourceNode} → {target.Hostname}，已核验出口和隧道保护。";
+                if (region != null && (!Approved(_store.Read()) || !Session.CanPoll(_observedRevision) ||
+                    _capability.Version != request.Version || request.Network != _net.Context || !_net.CoveredBy(request.Risk)))
+                    throw new OperationCanceledException();
+                string result = $"手动切换 {request.SourceNode} → {status.Hostname}，已核验出口和隧道保护。";
                 var now = DateTimeOffset.Now;
                 _store.Update(s => s.Recovery != journal ? throw new InvalidOperationException() : s with
                 {
@@ -216,7 +261,7 @@ public sealed partial class Engine
                 ActivityDeferredException or CandidateConnectionException or MullvadCommandException => ex.Message.TrimEnd('。'),
                 _ => "手动切换失败（" + ex.GetType().Name + "）"
             };
-            Log("异常", $"{target.Hostname} · {reason}。");
+            Log("异常", $"{selector} · {reason}。");
             if (journal is null) return Finish(reason + "。");
             if (ex is ActivityDeferredException)
             {

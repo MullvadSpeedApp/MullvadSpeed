@@ -1,0 +1,251 @@
+/* Central WebView scale. See DESIGN.md. CSS lengths use logical pixels. */
+:root {
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-10: 10px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-28: 28px;
+  --space-32: 32px;
+  --space-36: 36px;
+  --space-40: 40px;
+  --space-48: 48px;
+  --space-52: 52px;
+  --space-56: 56px;
+
+  --type-10: 10px;
+  --type-11: 11px;
+  --type-12: 12px;
+  --type-13: 13px;
+  --type-14: 14px;
+  --type-16: 16px;
+  --type-18: 18px;
+  --type-20: 20px;
+  --type-22: 22px;
+  --type-24: 24px;
+  --type-28: 28px;
+  --type-32: 32px;
+  --type-36: 36px;
+  --type-44: 44px;
+
+  --radius-4: 4px;
+  --radius-8: 8px;
+  --radius-12: 12px;
+  --radius-16: 16px;
+  --radius-20: 20px;
+  --radius-24: 24px;
+
+  --size-1: 1px;
+  --size-3: 3px;
+  --size-4: 4px;
+  --size-6: 6px;
+  --size-8: 8px;
+  --size-10: 10px;
+  --size-12: 12px;
+  --size-14: 14px;
+  --size-16: 16px;
+  --size-18: 18px;
+  --size-20: 20px;
+  --size-24: 24px;
+  --size-28: 28px;
+  --size-32: 32px;
+  --size-36: 36px;
+  --size-40: 40px;
+  --size-44: 44px;
+  --size-48: 48px;
+  --size-52: 52px;
+  --size-56: 56px;
+  --size-60: 60px;
+  --size-64: 64px;
+  --size-68: 68px;
+  --size-72: 72px;
+  --size-80: 80px;
+  --size-84: 84px;
+  --size-88: 88px;
+  --size-92: 92px;
+  --size-96: 96px;
+  --size-100: 100px;
+  --size-104: 104px;
+  --size-112: 112px;
+  --size-116: 116px;
+  --size-136: 136px;
+  --size-156: 156px;
+  --size-160: 160px;
+  --size-164: 164px;
+  --radius-pill: 999px;
+  --radius-circle: 50%;
+
+  /* Shared semantic roles */
+  --body-text: var(--type-14);
+  --caption-text: var(--type-12);
+  --control-height: var(--size-44);
+  --primary-height: var(--size-52);
+  --pad: clamp(16px, 4.8vw, 80px);
+
+  /* Bounded roles for display text, panels and charts */
+  --frame-max: 1780px;
+  --header-top: clamp(16px,3.7vh,36px);
+  --tracking-brand: -.8px;
+  --nav-gutter: clamp(16px,1.7vw,24px);
+  --page-max: 1640px;
+  --page-end: clamp(20px,4.3vh,48px);
+  --hero-min: clamp(424px,56vh,576px);
+  --content-start: clamp(0px,1.7vw,36px);
+  --title-gap: clamp(12px,1.65vh,20px);
+  --type-city: clamp(48px,min(6.8vw,9.6vh),96px);
+  --tracking-tight: -.035em;
+  --type-city-medium: clamp(36px,4.5vw,64px);
+  --type-city-long: clamp(28px,3.6vw,52px);
+  --type-caption-fluid: clamp(14px,1.4vw,18px);
+  --rates-max: 444px;
+  --rate-gap: clamp(24px,3.8vw,56px);
+  --rate-block: clamp(24px,4.5vh,48px);
+  --type-rate: clamp(24px,3.2vw,48px);
+  --digit-width: 1ch;
+  --digit-height: 1.14em;
+  --type-rate-wide: clamp(20px,2.72vw,40px);
+  --trace-height: clamp(20px,4.6vh,48px);
+  --tracking-label: .01em;
+  --globe-bleed-end: -2.3vw;
+  --search-start: clamp(12px,3.2vh,32px);
+  --search-max: 392px;
+  --content-start-compact: 1vw;
+  --search-results-min: clamp(188px,41vh,364px);
+  --footer-start: clamp(12px,2vh,24px);
+  --footer-gutter: clamp(16px,2vw,48px);
+  --type-label-fluid: clamp(13px,1.24vw,16px);
+  --toast-max: 652px;
+  --detail-gap: clamp(12px,2.4vh,24px);
+  --section-gap: clamp(12px,2.8vh,32px);
+  --type-detail-title: clamp(24px,3.2vw,44px);
+  --detail-min: 312px;
+  --pane-gap: clamp(24px,3.1vw,48px);
+  --panes-min: 296px;
+  --row-gap: clamp(8px,1.1vw,20px);
+  --card-gap: clamp(12px,1.8vh,20px);
+  --detail-inset: clamp(20px,2.4vw,36px);
+  --type-node: clamp(20px,2vw,28px);
+  --history-height: clamp(64px,12vh,124px);
+  --type-rate-compact: clamp(22px,3vw,28px);
+  --city-list-max: 60vh;
+  --globe-height: clamp(232px,41vh,384px);
+  --hero-short-min: 368px;
+  --type-city-short: clamp(36px,7.6vh,48px);
+  --type-rate-short: clamp(22px,2.85vw,36px);
+  --globe-short: clamp(144px,36vh,216px);
+  --progress-max: 420px;
+  --tracking-code: .05em;
+  --region-min: clamp(232px,50vh,384px);
+  --type-page: clamp(24px,2.5cqi,32px);
+  --tracking-title: -.02em;
+  --tools-gap: clamp(20px,2.2cqi,32px);
+  --tools-max: 1232px;
+  --tools-start: clamp(16px,2.25cqi,32px);
+  --tools-end: clamp(24px,4cqi,56px);
+  --settings-inset: clamp(16px,2.25cqi,24px);
+  --settings-max: 836px;
+  --settings-gap: clamp(16px,2cqi,24px);
+  --tools-gutter: clamp(12px,3cqi,36px);
+  --picker-gap: clamp(12px,1.6cqi,20px);
+  --picker-height: clamp(120px,14.5cqi,148px);
+  --type-preference: clamp(18px,2cqi,22px);
+  --dial-size: clamp(80px,9.6cqi,96px);
+  --windows-size: clamp(92px,11.7cqi,120px);
+  --strategy-menu: 336px;
+  --appearance-menu: 236px;
+  --small-dial: 11cqi;
+  --small-window: 12cqi;
+  --picker-art: clamp(100px,12cqi,116px);
+  --thumb-offset: calc((var(--size-6) - var(--size-20)) / 2);
+  --empty-min: clamp(144px,22vh,216px);
+  --table-max: clamp(192px,32vh,400px);
+  --type-score: clamp(16px,1.92cqi,24px);
+  --chart-height: clamp(104px,18vh,220px);
+  --table-narrow-max: clamp(216px,40vh,432px);
+  --tools-narrow-inset: clamp(12px,4.5cqi,20px);
+  --tracking-wide: .10em;
+  --tooltip-max: 184px;
+  --globe-bleed-start: -1.45vw;
+  --columns-gap: clamp(24px,3.6cqi,40px);
+}
+/* Theme roles shared by every page. */
+:root {
+  color-scheme:light;
+  --ink:#202324; --muted:#60686a; --accent:#087461; --quiet:#4d595e;
+  --line:rgba(37,52,56,.125); --subtle:rgba(32,44,46,.047); --surface:#f3f4f4;
+  --panel:rgba(255,255,255,.55); --raised:#fff; --glass-edge:#ffffffcf;
+  --shade:rgba(37,51,54,.115); --rim:#ffffffce; --shine:rgba(255,255,255,.26);
+  --face:linear-gradient(166deg,#414646,#1d2121 64%,#121516); --on-face:#fff;
+  --graph:#097965; --secondary:#647786; --focus:#268373;
+  --blue:var(--accent);
+  background:var(--surface);
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --ink:#f2f1ee; --muted:#aaaeb3; --accent:#e3bc85; --quiet:#cbcaca;
+  --line:rgba(236,239,243,.14); --subtle:rgba(236,239,243,.06); --surface:#111315;
+  --panel:rgba(40,43,46,.59); --raised:#2d3033; --glass-edge:#ffffff13;
+  --shade:rgba(0,0,0,.32); --rim:#ffffff13; --shine:#ffffffae;
+  --face:linear-gradient(168deg,#fffefb,#e7e6e1 75%,#dddcd7); --on-face:#171819;
+  --graph:#ecc28a; --secondary:#a3b7c7; --focus:#f3c084;
+}
+
+:root {
+  --t-hover:color-mix(in srgb,var(--ink) 4%,transparent);
+  --t-selected:color-mix(in srgb,var(--accent) 8%,transparent);
+  --t-outline:color-mix(in srgb,var(--accent) 17%,transparent);
+  --t-bad:#ae432e;
+  --t-control:color-mix(in srgb,var(--panel) 64%,transparent);
+}
+:root {
+  --t-down:#383d40;
+  --t-steady:#7b8186;
+  --t-upload:#acb2b7;
+  --t-ping:#565c61;
+}
+:root[data-theme=dark] {
+  --t-down:#d3d5d8;
+  --t-steady:#999da2;
+  --t-upload:#676c73;
+  --t-ping:#b8bbbf;
+  --t-bad:#ffa28d;
+}
+
+:root {
+    --tag-background:rgba(255,255,253,.93);
+    --tag-shadow:0 7px 22px -8px #182d2c3d,0 1px 2px #1d312b12;
+    --earth-highlight:#096653;
+}
+:root[data-theme=dark] {
+    --tag-background:rgba(33,37,37,.94);
+    --tag-shadow:0 7px 22px -8px #0009,0 1px 2px #0004;
+    --earth-highlight:#edc181;
+}
+
+/* Shared motion clock, glass surfaces and navigation optics. */
+:root {
+  --motion-fast: 130ms;
+  --motion-settle: 260ms;
+  --motion-fold: 340ms;
+  --motion-lens: 460ms;
+  --ease-out: cubic-bezier(.2,.75,.2,1);
+  --ease-bounce: cubic-bezier(.2,1.45,.35,1);
+  --lens-face: color-mix(in srgb,var(--raised) 85%,transparent);
+  --lens-shade: color-mix(in srgb,var(--shade) 74%,transparent);
+  --lens-edge: color-mix(in srgb,var(--ink) 10%,transparent);
+  --lens-glint: color-mix(in srgb,var(--raised) 90%,white);
+  --lens-surface: linear-gradient(154deg,var(--lens-face),var(--panel) 70%);
+  --lens-shadow: inset 0 1px var(--rim),0 1px 2px var(--shade),0 10px 28px -14px var(--shade);
+  --island-fill: #202426;
+  --island-ink: #fafbfb;
+  --island-signal: #9be1ce;
+}
+:root[data-theme=dark] {
+  --island-fill: #0b0d0e;
+  --island-ink: #f4f2ef;
+  --island-signal: var(--accent);
+}

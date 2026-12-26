@@ -34,7 +34,7 @@ internal static class Program
 
     private static RelayCity[] ReadFixtureCities(string root)
     {
-        var cities = JsonSerializer.Deserialize<RelayCity[]>(File.ReadAllText(Path.Combine(root,"relay-cities.json")))!;
+        var cities = JsonSerializer.Deserialize<RelayCity[]>(File.ReadAllText(Path.Combine(root,"native-cities.json")))!;
         Require(cities.Length==32 && cities.All(c=>c.CountryCode.Length==2 && c.CountryCode[0]=='x' && c.Count>0),
             "only the synthetic map fixture is allowed");
         var providers = new[] { "Demo A", "Demo B", "Demo C", "Demo D" };
@@ -106,6 +106,7 @@ internal static class Program
             {
                 Require(SynchronizationContext.Current is WindowsFormsSynchronizationContext, "missing UI dispatcher");
                 CheckSessionMessages();
+                await CheckSweepAsync(root);
                 foreach(var size in new[]{new Size(1100,760),new Size(880,640)}) CheckSize(root,size);
                 Console.WriteLine("PASS both sizes: synthetic speed transitions, busy scan, hidden stop and no VPN action");
                 if (args.Length == 1 && args[0] == "--glass") await CheckGlassAsync(root);
@@ -137,7 +138,7 @@ internal static class Program
         Require(engine.View.Node == Host && !engine.View.Settings.Approval, "glass fixture state");
 
         using var container = new InvisibleHost();
-        using var ui = new TrayApp(engine, startHidden: true);
+        using var ui = new TrayApp(engine, startHidden: true, dataDirectory: path);
         Field<NotifyIcon>(ui, "tray").Visible = false;
         Field<System.Windows.Forms.Timer>(ui, "timer").Stop();
         var form = Field<Form>(ui, "window");
@@ -200,6 +201,123 @@ internal static class Program
         Console.WriteLine("PASS WebView2: home -> fixture city -> home, minimize release, no mutation");
     }
 
+    private static async Task CheckSweepAsync(string root)
+    {
+        var cities = ReadFixtureCities(root);
+        var path = PrepareSimulatedHistory(root, cities.Single(c => c.Relays.Any(r => r.Hostname == Host)));
+        var state = Path.Combine(path, "state.json");
+        var permit = new MutationPermit();
+        var vpn = new FakeVpn(cities, permit);
+        using var engine = new Engine(vpn, permit,
+            () => new NetworkSample("offline-only", true, 8, .01, 8, false, 0),
+            vpn.MeasureAsync, path, TimeSpan.Zero, TimeSpan.Zero);
+        await engine.RefreshAsync(allowAutomatic: false);
+        using var container = new InvisibleHost();
+        using var ui = new TrayApp(engine, startHidden: true, dataDirectory: path);
+        Field<NotifyIcon>(ui, "tray").Visible = false;
+        Field<System.Windows.Forms.Timer>(ui, "timer").Stop();
+        var form = Field<Form>(ui, "window");
+        form.TopLevel = false;
+        form.ClientSize = new Size(880, 640);
+        container.Controls.Add(form);
+        container.Show();
+        form.Show();
+        var nav = Field<Control>(ui, "nav");
+        nav.GetType().GetMethod("SelectPage", Flags)!.Invoke(nav, new object[] { 1 });
+        var button = Field<Button>(ui, "sweep");
+        var tray = Field<ToolStripMenuItem>(ui, "traySweep");
+        Require(!button.Visible && !button.Enabled && !tray.Available, "monitor hides native and tray sweep");
+        foreach (var (mode, country) in new[]
+            { (RunMode.Manual, ""), (RunMode.Automatic, ""), (RunMode.Manual, "xb"), (RunMode.Automatic, "xa") })
+        {
+            bool regional = country.Length > 0, outside = country == "xb";
+            bool smallCatalog = !regional && mode == RunMode.Automatic;
+            Require(engine.Configure(engine.View.Settings with
+            {
+                Mode = mode, Approval = true, DownloadWeight = smallCatalog ? 80 : 75,
+                StabilityWeight = 20, UploadWeight = smallCatalog ? 0 : 5
+            }) == "", "sweep fixture mode");
+            typeof(TrayApp).GetMethod("Render", Flags)!.Invoke(ui, null);
+            Require(button.Visible && button.Enabled && tray.Available && tray.Enabled, "approved sweep entries " + mode);
+            var before = File.ReadAllBytes(state);
+            int calls = vpn.Trace.Count;
+            // Permit only the fake catalog read. Neither render path is connected to a modal runner.
+            vpn.SweepCatalog = smallCatalog
+                ? cities.Single(c => c.Relays.Any(r => r.Hostname == Host)).Relays.Take(6).ToArray()
+                : cities.SelectMany(c => c.Relays).ToArray();
+            int expectedCount = vpn.SweepCatalog.Where(r => !regional || r.CountryCode == country)
+                .Select(r => r.Hostname).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            var (prepared, reason) = regional
+                ? await engine.PrepareCountrySweepAsync(country)
+                : await engine.PrepareFullSweepAsync();
+            vpn.SweepCatalog = null;
+            var request = prepared ?? throw new InvalidOperationException("offline sweep preparation: " + reason);
+            try
+            {
+                Require(request.FullSweep && request.RelayCount > 1 && request.MaximumMiB > 0 &&
+                    request.SourceNode == Host && request.ActivityWarning.Length > 0, "offline sweep scope and activity");
+                Require(request.CountryCode == country && request.SourceInScope == !outside && request.RelayCount == expectedCount &&
+                    (regional || (smallCatalog ? request.RelayCount == 6 : request.RelayCount > 10)) &&
+                    request.DeepLimit == Math.Min(10, request.RelayCount) && request.QuickMiBPerRelay == 8 &&
+                    request.DeepMiBPerRelay == (smallCatalog ? 320 : 332) &&
+                    request.MaximumMiB == request.RelayCount * request.QuickMiBPerRelay +
+                        request.DeepLimit * request.DeepMiBPerRelay, "quick and deep limits, including optional upload");
+                typeof(TrayApp).GetField("_appsDark", Flags)!.SetValue(ui, smallCatalog);
+                var build = typeof(TrayApp).GetMethod("BuildSweepConfirmation", Flags)!;
+                using var dialog = (Form)build.Invoke(ui, new object[] { request })!;
+                dialog.TopLevel = false;
+                container.Controls.Add(dialog);
+                dialog.Show();
+                dialog.BringToFront();
+                dialog.PerformLayout();
+                var controls = dialog.Controls.Cast<Control>().Where(c => c.Visible).ToArray();
+                var text = string.Join(" ", controls.OfType<Label>().Select(c => c.Text));
+                var consent = controls.OfType<CheckBox>().Single();
+                var cancel = controls.OfType<Button>().Single(b => b.Text == "取消");
+                var start = controls.OfType<Button>().Single(b => b.Text == (regional ? "只测该地区并优选" : "开始全量测速"));
+                string scope = outside ? "韩国" : regional ? "日本" : "全球";
+                Require(text.Contains(scope + "快测") && (!regional || (dialog.Text.Contains(scope) &&
+                    text.Contains("仅在" + scope) && !text.Contains("全球"))), "sweep names the exact scope");
+                Require(text.Contains("区外原节点只核验，不测速、不参选") == outside &&
+                    text.Contains("含当前节点") == !outside && text.Contains("同分优先原节点") == !outside,
+                    "only in-scope original nodes are candidates");
+                Require(controls.OfType<Label>().All(l =>
+                    TextRenderer.MeasureText(l.Text, l.Font, new Size(l.Width, int.MaxValue),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height <= l.Height && l.Bottom <= consent.Top) &&
+                    consent.GetPreferredSize(Size.Empty).Width <= consent.Width && consent.Bottom <= start.Top,
+                    "sweep confirmation text, checkbox and actions fit without overlap");
+                Require((dialog.BackColor.GetBrightness() < .5f) == smallCatalog &&
+                    (dialog.ForeColor.GetBrightness() > .5f) == smallCatalog, "sweep confirmation light and dark contrast");
+                Require(new[] { Host, request.ActivityWarning, $"快测全部 {request.RelayCount} 个节点",
+                    "本轮快测平均下载速度", $"深测前 {request.DeepLimit} 名", "深测全部有效节点",
+                    "仅按本轮深测综合分", $"快测 {request.RelayCount} × {request.QuickMiBPerRelay} MiB",
+                    $"深测最多 {request.DeepLimit} × {request.DeepMiBPerRelay} MiB", "数小时",
+                    "SSH", "下载", "多次中断", "不设最低提升", "常规预算", "总量", "滚动窗口",
+                    "不更改长期设置", "GiB" }.All(s => text.Contains(s)), "full sweep disclosure");
+                Require(consent.Text.Contains($"{request.MaximumMiB:N0} MiB") && consent.Text.Contains("仅本轮") &&
+                    !consent.Checked && !start.Enabled && dialog.AcceptButton == null && dialog.CancelButton == cancel &&
+                    (cancel.Focused || dialog.ActiveControl == cancel), "explicit one-round budget, safe default");
+                start.PerformClick();
+                Require(dialog.DialogResult != DialogResult.OK, "unchecked sweep cannot start");
+                consent.Checked = true;
+                Require(start.Enabled, "checking the budget enables start");
+                consent.Checked = false;
+                Require(!start.Enabled, "revoking the budget disables start");
+                if (mode == RunMode.Manual) cancel.PerformClick();
+                else { consent.Checked = true; dialog.Close(); }
+                Require(dialog.DialogResult != DialogResult.OK && (!dialog.Visible || dialog.DialogResult == DialogResult.Cancel),
+                    "cancel or close must never approve a sweep");
+            }
+            finally { engine.CancelGlobalProbe(request); }
+            Require(Field<GlobalProbeRequest?>(engine, "_pendingGlobal") == null &&
+                vpn.Trace.Skip(calls).All(entry => entry == "list") && !permit.Allowed && vpn.SwitchCount == 0 &&
+                vpn.Probes.Count == 0 && vpn.BlockedCalls == 0 && !engine.View.Busy && vpn.Active == Host &&
+                File.ReadAllBytes(state).SequenceEqual(before), "declined sweep changed the exit, ran a probe or wrote state");
+        }
+        Console.WriteLine("PASS sweep: global quick, deep top ten or fewer, two-stage cap, both themes, safe cancel and close");
+        Console.WriteLine("PASS country sweep: XB outside source, XA inside source, scoped counts and cap, safe cancel and close");
+    }
+
     private static void CheckSessionMessages()
     {
         // Exercise only our own invisible window. Never send a system broadcast.
@@ -241,7 +359,7 @@ internal static class Program
         engine.RefreshAsync(allowAutomatic:false).GetAwaiter().GetResult();
         Require(engine.View.Node==Host && !engine.View.Settings.Approval && engine.View.Cities.Count>0,"fixture state");
         using var container=new InvisibleHost();
-        using var ui=new TrayApp(engine,startHidden:true);
+        using var ui=new TrayApp(engine,startHidden:true,dataDirectory:statePath);
         Field<NotifyIcon>(ui,"tray").Visible=false;
         Field<System.Windows.Forms.Timer>(ui,"timer").Stop();
         var form=Field<Form>(ui,"window");
@@ -748,6 +866,7 @@ internal static class Program
         private readonly TaskCompletionSource<bool> pause = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile bool Waiting;
         internal bool AllowProbe { get; set; }
+        internal IReadOnlyList<Relay>? SweepCatalog { get; set; }
         internal string Active=>host;
         internal List<string> Probes { get; }=new();
         internal const int SampleBytes=2*1024*1024;
@@ -798,9 +917,9 @@ internal static class Program
         private InvalidOperationException Blocked() { BlockedCalls++; return new("No VPN operations permitted."); }
         public Task<IReadOnlyList<Relay>> RelaysAsync(CancellationToken ct)
         {
-            if(!EnableSimulatedChange || permit.Allowed) throw Blocked();
+            if((!EnableSimulatedChange && SweepCatalog == null) || permit.Allowed) throw Blocked();
             Trace.Add("list");
-            return Task.FromResult<IReadOnlyList<Relay>>(cities.SelectMany(c=>c.Relays).ToArray());
+            return Task.FromResult<IReadOnlyList<Relay>>(SweepCatalog ?? cities.SelectMany(c=>c.Relays).ToArray());
         }
         public async Task<SwitchSnapshot> CaptureAsync(CancellationToken ct)
         {

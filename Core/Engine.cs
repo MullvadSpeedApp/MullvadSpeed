@@ -195,7 +195,7 @@ public sealed partial class Engine : IDisposable
             stage = "检查自动优选计划";
             attempts = 0;
             var disk = _store.Read();
-            if (!allowAutomatic || _cityBrowserOpen || _pendingGlobal != null ||
+            if (!allowAutomatic || _cityBrowserOpen || _pendingGlobal != null || _pendingSwitch != null ||
                 disk.Settings.Mode != RunMode.Automatic || !Approved(disk)) return;
             if (disk.Recovery is not null)
             {
@@ -225,17 +225,20 @@ public sealed partial class Engine : IDisposable
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (_stop.IsCancellationRequested) return;
-            // A failing process can exit just ahead of the Windows notification.
-            // The code alone is never proof of shutdown. Do not retry this failure.
-            if (ex is MullvadCommandException { DllInitializationFailed: true } && Session.CanPoll(revision))
-                await Task.Delay(500).ConfigureAwait(false);
             if (_stop.IsCancellationRequested || !Session.CanPoll(revision)) return;
-            if (!_capability.CanSwitch) _checkAt = default;
             var detail = MonitorFailureReason(ex);
             var count = attempts > 0 ? $"（共尝试 {attempts} 次）" : "";
             var prior = firstTimeout is not null && firstTimeout != detail ? $"首次{firstTimeout}，最后" : "";
             var failure = $"{stage}失败{count}。{prior}{detail}。";
+            if (allowAutomatic && ex is MullvadCommandException { DllInitializationFailed: true })
+            {
+                // Invalidate stale status immediately. Delay only the alert, never
+                // retry the command or hide a previously confirmed failure.
+                MarkMonitorUnconfirmed(_lastMonitorFailure ?? "正在确认 Windows 会话状态…");
+                if (!await Session.StillActiveAfterGraceAsync(revision, _stop.Token).ConfigureAwait(false)) return;
+            }
+            if (_stop.IsCancellationRequested || !Session.CanPoll(revision)) return;
+            if (!_capability.CanSwitch) _checkAt = default;
             // --report can run in another process with an older copy of the settings.
             if (allowAutomatic && _lastMonitorFailure != failure) Log("异常", failure);
             _lastMonitorFailure = failure;
@@ -261,6 +264,8 @@ public sealed partial class Engine : IDisposable
 
     private static string MonitorFailureReason(Exception ex) => ex switch
     {
+        MullvadCommandException { DllInitializationFailed: true } =>
+            "本机 Mullvad CLI DLL 初始化失败（0xC0000142，退出码 -1073741502）",
         MullvadCommandException command => command.Message,
         System.ComponentModel.Win32Exception win32 => $"Windows 调用失败（系统错误码 {win32.NativeErrorCode}）",
         UnauthorizedAccessException => "本机访问被拒绝",
@@ -273,6 +278,45 @@ public sealed partial class Engine : IDisposable
     public string Configure(Preferences settings)
     {
         lock (_gate) return SaveSettings(settings);
+    }
+
+    // An editor may outlive a mode change or a CLI update. Its snapshot has
+    // no authority to change the mode, renew approval or cancel a confirmation.
+    public string SaveParameters(Preferences numbers, out bool deferred)
+    {
+        deferred = false;
+        if (numbers is null) return "请填写完整的参数。";
+        lock (_gate)
+        {
+            var previous = _store.Read().Settings;
+            var next = previous with
+            {
+                IntervalHours = numbers.IntervalHours,
+                ImprovementPercent = numbers.ImprovementPercent,
+                CooldownMinutes = numbers.CooldownMinutes,
+                BudgetMiB = numbers.BudgetMiB,
+                MaxCandidates = numbers.MaxCandidates,
+                DownloadWeight = numbers.DownloadWeight,
+                StabilityWeight = numbers.StabilityWeight,
+                UploadWeight = numbers.UploadWeight,
+                PingWeight = numbers.PingWeight
+            };
+            if (next == previous) return "";
+            if (!ValidPreferences(next) || next.DownloadWeight != Math.Truncate(next.DownloadWeight) ||
+                next.StabilityWeight != Math.Truncate(next.StabilityWeight) || next.UploadWeight != Math.Truncate(next.UploadWeight) ||
+                next.PingWeight != Math.Truncate(next.PingWeight))
+                return "请检查参数范围，四项权重须为整数且合计为 100%，下载或 Ping 至少一项须大于 0。";
+            if (_run != null || _pendingSwitch != null || _pendingProbe != null || _pendingGlobal != null)
+            {
+                deferred = true;
+                return "";
+            }
+            try { _store.Update(s => s with { Settings = next }); }
+            catch (IOException) { return "参数未保存，请检查文件是否被占用或磁盘空间是否充足。"; }
+            catch (UnauthorizedAccessException) { return "参数未保存，请检查配置目录的写入权限。"; }
+            PublishLocked();
+            return "";
+        }
     }
 
     private string SaveSettings(Preferences settings)
@@ -394,6 +438,8 @@ public sealed partial class Engine : IDisposable
         ProbeRequest? request = null, bool acceptRisk = false)
     {
         var city = request as CityProbeRequest;
+        var sweep = request is GlobalProbeRequest { FullSweep: true } full ? full : null;
+        if (automatic && sweep != null) return "全量测速仅可由用户手动发起。";
         CancellationTokenSource run;
         DiskState disk;
         var now = DateTimeOffset.Now;
@@ -402,7 +448,7 @@ public sealed partial class Engine : IDisposable
             disk = _store.Read();
             if (_run is not null) return "已有优选任务在运行。";
             if (automatic && !Session.CanPoll(_observedRevision)) return "正在等待 Windows 会话和连接状态确认。";
-            if (automatic && _pendingGlobal != null) return "正在等待手动优选确认。";
+            if (automatic && (_pendingGlobal != null || _pendingSwitch != null)) return "正在等待手动优选确认。";
             if (request != null)
             {
                 var reason = ConsumeProbe(request, disk, acceptRisk);
@@ -419,6 +465,7 @@ public sealed partial class Engine : IDisposable
                 return $"自动优选冷却至 {AutoCooldownUntil(disk):MM-dd HH:mm}。";
             if (!_status.Connected && disk.Recovery is null) return "请等待 Mullvad 连接正常后再运行。";
             if (request == null && !Quiet(now)) return "正在保护网络活动，稳定空闲后可运行。";
+            _sweepProgress = null;
             _manualRisk = request?.Risk;
             _run = run = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             _bootEvaluationPending = false;
@@ -439,7 +486,7 @@ public sealed partial class Engine : IDisposable
 
             var allowed = disk.Settings.BudgetMiB * MiB - WindowBytes(disk, now);
             var minimum = city == null ? 128 * MiB : city.MaximumMiB * MiB;
-            if (allowed < minimum)
+            if (sweep is null && allowed < minimum)
             {
                 _retryAfter = NextBudget(disk, disk.Settings, now, minimum);
                 return Finish(city != null ? "本轮城市快测预算不足。" : "流量预算不足以完成一轮可比较的深测，已延后。");
@@ -463,6 +510,17 @@ public sealed partial class Engine : IDisposable
             }
             var baseline = relays.FirstOrDefault(x => x.Hostname == host);
             if (baseline is null) return Finish("当前节点缺少可验证的官方节点资料。");
+            if (sweep != null)
+            {
+                var roster = SweepRelays(relays, sweep.CountryCode);
+                if ((sweep.CountryCode.Length != 0 && !ListedCountry(sweep.CountryCode)) ||
+                    !sweep.Roster.SequenceEqual(roster.Select(r => r.Hostname), StringComparer.OrdinalIgnoreCase))
+                    return Finish("可用节点清单已变化，请重新确认全量测速范围。");
+                var limit = checked(sweep.MaximumMiB * MiB);
+                _store.Update(s => s with { Traffic = s.Traffic.Append(new Spend(now, limit, id)).ToArray() });
+                budget = _activeBudget = new(limit);
+                return Finish(await MeasureFullSweepAsync(sweep, original, roster, budget, ct).ConfigureAwait(false));
+            }
             var observed = disk.Results.Where(r => r.Context == context && r.Relay.Hostname == host && r.Result.MinimalSucceeded)
                 .Select(r => r.Result.Download.MeanMbps).TakeLast(5).DefaultIfEmpty(0).Max();
             var (options, deepCount, candidateBudget) = Plan(allowed, disk.Settings.MaxCandidates, observed);
@@ -543,6 +601,7 @@ public sealed partial class Engine : IDisposable
                 if (budget is not null)
                 {
                     _measuredContext = context;
+                    var settled = DateTimeOffset.Now;
                     StoredCityProbe? completed = null;
                     if (city is not null && _cityRound is { Progress.Running: true } round)
                     {
@@ -554,17 +613,24 @@ public sealed partial class Engine : IDisposable
                         CityRounds = completed is null ? s.CityRounds : s.CityRounds.Where(p =>
                             p.Context != completed.Context || p.Progress.CountryCode != completed.Progress.CountryCode ||
                             p.Progress.CityCode != completed.Progress.CityCode).Append(completed).TakeLast(80).ToArray(),
-                        LastRun = DateTimeOffset.Now,
+                        LastRun = settled,
                         PriorBytes = s.PriorBytes + s.Traffic.Where(t => t.At <= now.AddHours(-6)).Sum(t => t.Bytes),
                         Traffic = s.Traffic.Where(t => t.At > now.AddHours(-6))
-                            .Select(t => t.Id == id ? t with { Bytes = budget.UsedBytes } : t).ToArray()
+                            .Select(t => t.Id == id ? t with { At = sweep is null ? t.At : settled, Bytes = budget.UsedBytes } : t).ToArray()
                     });
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { _message = "测速已结束，数据保存失败。流量预留记录将保留。"; }
             _activeBudget = null;
-            lock (_gate) { _manualRisk = null; _run = null; run.Dispose(); }
+            lock (_gate)
+            {
+                if (sweep != null && _sweepProgress is { } progress)
+                    _sweepProgress = progress with { Running = false, Node = "" };
+                _manualRisk = null;
+                _run = null;
+                run.Dispose();
+            }
             Publish();
         }
     }
@@ -716,6 +782,7 @@ public sealed partial class Engine : IDisposable
     {
         var disk = _store.Read();
         return disk.Settings.PinnedHostname.Length == 0 && disk.Recovery is null && _status.Connected && Approved(disk) &&
+            disk.Settings.BudgetMiB * MiB - WindowBytes(disk, now) >= 128 * MiB &&
             now >= _started + _startupGrace && now >= _retryAfter && now >= AutoCooldownUntil(disk) &&
             Quiet(now) && !View.Busy;
     }
@@ -771,7 +838,9 @@ public sealed partial class Engine : IDisposable
         if (_monitorNotice is null && disk.Settings.Mode == RunMode.Automatic && disk.Recovery is null &&
             disk.Settings.PinnedHostname.Length == 0 && Approved(disk))
             next = new[] { _bootEvaluationPending ? _started : (disk.LastRun ?? _started).AddHours(disk.LastRun.HasValue ? disk.Settings.IntervalHours : 0),
-                AutoCooldownUntil(disk), _retryAfter, _started + _startupGrace }.Max();
+                AutoCooldownUntil(disk), _retryAfter, _started + _startupGrace,
+                disk.Settings.BudgetMiB * MiB - WindowBytes(disk, now) < 128 * MiB
+                    ? NextBudget(disk, disk.Settings, now, 128 * MiB) : DateTimeOffset.MinValue }.Max();
         var message = _monitorNotice ?? _message ??
             (disk.Recovery is not null && _run is null ? "上次任务的恢复记录尚待核验，已暂停自动优选。" : null) ?? (_status.Connected
                 ? (disk.Settings.Mode == RunMode.Monitor ? "安全监控已启用。" : _capability.Message)
@@ -780,12 +849,17 @@ public sealed partial class Engine : IDisposable
         var recorded = WindowBytes(disk, now);
         var total = disk.PriorBytes + disk.Traffic.Sum(t => t.Bytes);
         if (budget is not null && disk.Traffic.LastOrDefault() is { } active)
-        { recorded = Math.Max(0, recorded - active.Bytes + budget.UsedBytes); total = Math.Max(0, total - active.Bytes + budget.UsedBytes); }
+        {
+            if (active.At > now.AddHours(-6)) recorded -= active.Bytes;
+            recorded += budget.UsedBytes;
+            total += budget.UsedBytes - active.Bytes;
+        }
         _view = new(disk.Settings with { Approval = Approved(disk) }, StateName(_status.State), _status.Hostname ?? "—", _capability.Version,
             _net.DownMbps, _net.UpMbps, disk.LastRun, next, total, recorded, _run is not null, _capability.CanSwitch,
             message, rows, points, disk.Logs.Reverse().ToArray())
             { RecoveryPending = disk.Recovery is not null, AutomationStatus = AutomationStatus(disk, now, next),
                 Cities = _capability.Cities,
+                FullSweep = _sweepContext == _net.Context ? _sweepProgress : null,
                 CityProbe = _cityRound is { } probe && probe.Context == _net.Context ? probe.Progress :
                     disk.CityRounds.LastOrDefault(p => p.Context == _net.Context)?.Progress };
     }

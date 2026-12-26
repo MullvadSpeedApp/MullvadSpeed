@@ -15,3 +15,9 @@ https://github.com/PublicaMundi/MappingAPI/blob/master/data/geojson/countries.ge
 
 1440 x 720, north to south, west edge -180 degrees, MSB first, land = 1.
 The data is for display only.
+
+Countries.bin contains simplified display polygons packed from Natural Earth
+1:50m Admin 0 countries (public domain). Web/pack-countries.py documents the
+source archive and its SHA-256 digest. Display groupings do not change the
+relay identifiers used by Mullvad VPN.
+https://naturalearth.s3.amazonaws.com/50m_cultural/ne_50m_admin_0_countries.zip
