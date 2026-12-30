@@ -82,9 +82,4 @@
 /design/*
 !/design/skills/
 /design/skills/*
-!/design/skills/frontend-design-acceptance/
-/design/skills/frontend-design-acceptance/*
-!/design/skills/frontend-design-acceptance/SKILL.md
-!/design/skills/frontend-design-acceptance/agents/
-/design/skills/frontend-design-acceptance/agents/*
-!/design/skills/frontend-design-acceptance/agents/openai.yaml
+/design/skills/frontend-design-acceptance/
